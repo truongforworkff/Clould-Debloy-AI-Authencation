@@ -1,8 +1,8 @@
 # auth-service
 
 Authentication service in Go (Gin + GORM + PostgreSQL). Provides registration,
-login with JWT access tokens, and a protected profile endpoint. The data model
-also covers OAuth identities, refresh tokens, organizations and roles, which are
+login with rotating refresh tokens, session management and a profile endpoint.
+The data model also covers OAuth identities, organizations and roles, which are
 migrated but not yet exposed over HTTP.
 
 ## Requirements
@@ -43,13 +43,24 @@ This swaps in `Dockerfile.dev`, mounts the source into the container and runs
 
 ## Endpoints
 
-| Method | Path             | Auth   | Description                          |
-| ------ | ---------------- | ------ | ------------------------------------ |
-| GET    | `/healthz`       | –      | Liveness; never touches the database |
-| GET    | `/readyz`        | –      | Readiness; pings the database        |
-| POST   | `/auth/register` | –      | Create an account                    |
-| POST   | `/auth/login`    | –      | Exchange credentials for a token     |
-| GET    | `/auth/me`       | Bearer | Claims of the current token          |
+| Method | Path                    | Auth   | Description                                  |
+| ------ | ----------------------- | ------ | -------------------------------------------- |
+| GET    | `/healthz`              | –      | Liveness; never touches the database         |
+| GET    | `/readyz`               | –      | Readiness; pings the database                |
+| POST   | `/auth/register`        | –      | Create an account                            |
+| POST   | `/auth/login`           | –      | Exchange credentials for a token pair        |
+| POST   | `/auth/refresh`         | –      | Rotate a refresh token into a new pair       |
+| GET    | `/auth/me`              | Bearer | Profile, read from the database              |
+| PATCH  | `/auth/me`              | Bearer | Update `full_name` and `avatar_url`          |
+| POST   | `/auth/change-password` | Bearer | Change the password; revokes every session   |
+| POST   | `/auth/logout`          | Bearer | End one session                              |
+| POST   | `/auth/logout-all`      | Bearer | End every session of the account             |
+
+`/auth/refresh` is deliberately unauthenticated: callers reach it precisely
+because their access token has expired. Refresh tokens are opaque random
+strings, not JWTs, so they can be revoked; only their SHA-256 hash is stored.
+Rotation is enforced, and replaying a spent token revokes every session the
+account has.
 
 ### Example
 
@@ -75,7 +86,7 @@ go test ./... -count=1         # no database needed; add -race on Unix
 
 On Windows there is no `make`; use `go test` directly, `.\scripts\setup.ps1`
 instead of `make setup`, `docker compose up -d --build` instead of `make up`,
-and `.\scripts\test_api.ps1` instead of the shell script (same 25 checks).
+and `.\scripts\test_api.ps1` instead of the shell script (same 55 checks).
 
 `test/api` drives the real router, handlers, service, DTO validation and JWT
 middleware with an in-memory repository standing in for PostgreSQL, so the HTTP
@@ -103,7 +114,7 @@ so misconfiguration surfaces at boot rather than on the first request.
 | `DB_SSLMODE`                    | `disable`     | Rejected when `APP_ENV=production`               |
 | `JWT_SECRET`                    | –             | Required, minimum 32 characters                  |
 | `JWT_ACCESS_EXPIRE`             | `15m`         | Go duration string                               |
-| `JWT_REFRESH_EXPIRE`            | `168h`        | Reserved for the refresh flow                    |
+| `JWT_REFRESH_EXPIRE`            | `168h`        | Refresh token lifetime                           |
 | `GITHUB_*` / `GITLAB_*`         | empty         | OAuth credentials, unused until the flow lands   |
 
 `.env` is gitignored. Never commit real credentials.
@@ -120,7 +131,8 @@ internal/model     GORM models (schema "auth")
 internal/repository data access
 internal/routes    router construction
 internal/service   business logic
-pkg/jwt            token signing and verification
+pkg/jwt            access token signing and verification
+pkg/token          opaque refresh tokens and their hashes
 ```
 
 ## Notes on running

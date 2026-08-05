@@ -44,27 +44,41 @@ func TestMain(m *testing.M) {
 
 func testConfig() *config.Config {
 	return &config.Config{
-		AppPort:         "8081",
-		AppEnv:          config.EnvDevelopment,
-		JWTSecret:       testJWTSecret,
-		JWTAccessExpire: 15 * time.Minute,
+		AppPort:          "8081",
+		AppEnv:           config.EnvDevelopment,
+		JWTSecret:        testJWTSecret,
+		JWTAccessExpire:  15 * time.Minute,
+		JWTRefreshExpire: 168 * time.Hour,
 	}
 }
 
-// newTestServer builds the full route tree backed by an in-memory repository.
+// newTestServer builds the full route tree backed by in-memory repositories.
 // The health handler is constructed with a nil *gorm.DB: /healthz touches no
 // dependency, and /readyz is covered by scripts/test_api.sh against a real
 // database instead.
-func newTestServer(t *testing.T) (*gin.Engine, *fakeUserRepo, *config.Config) {
+func newTestServer(t *testing.T) (*gin.Engine, *fakeUserRepo, *fakeRefreshRepo, *config.Config) {
 	t.Helper()
 
-	repo := newFakeUserRepo()
 	cfg := testConfig()
 
-	authHandler := handler.NewAuthHandler(service.NewAuthService(repo, cfg))
+	return newTestServerWithConfig(t, cfg)
+}
+
+func newTestServerWithConfig(
+	t *testing.T,
+	cfg *config.Config,
+) (*gin.Engine, *fakeUserRepo, *fakeRefreshRepo, *config.Config) {
+	t.Helper()
+
+	userRepo := newFakeUserRepo()
+	refreshRepo := newFakeRefreshRepo()
+
+	authService := service.NewAuthService(userRepo, refreshRepo, cfg)
+
+	authHandler := handler.NewAuthHandler(authService)
 	healthHandler := handler.NewHealthHandler(nil)
 
-	return routes.Setup(authHandler, healthHandler, cfg), repo, cfg
+	return routes.Setup(authHandler, healthHandler, cfg), userRepo, refreshRepo, cfg
 }
 
 // do performs a request against the router and returns the recorder. A string
@@ -141,8 +155,19 @@ func registerPayload(email, username string) map[string]string {
 	}
 }
 
-// registerAndLogin creates a user and returns its id and access token.
-func registerAndLogin(t *testing.T, router *gin.Engine, email, username string) (string, string) {
+// session is what a client holds after signing in.
+type session struct {
+	UserID  string
+	Access  string
+	Refresh string
+}
+
+func (s session) bearer() map[string]string {
+	return map[string]string{"Authorization": "Bearer " + s.Access}
+}
+
+// registerAndLogin creates a user and signs it in.
+func registerAndLogin(t *testing.T, router *gin.Engine, email, username string) session {
 	t.Helper()
 
 	rec := do(t, router, http.MethodPost, "/auth/register", registerPayload(email, username), nil)
@@ -150,19 +175,37 @@ func registerAndLogin(t *testing.T, router *gin.Engine, email, username string) 
 
 	userID, _ := decode(t, rec)["id"].(string)
 
-	rec = do(t, router, http.MethodPost, "/auth/login", map[string]string{
+	signedIn := loginAs(t, router, email, validPassword)
+	signedIn.UserID = userID
+
+	return signedIn
+}
+
+// loginAs signs in and returns the token pair.
+func loginAs(t *testing.T, router *gin.Engine, email, password string) session {
+	t.Helper()
+
+	rec := do(t, router, http.MethodPost, "/auth/login", map[string]string{
 		"email":    email,
-		"password": validPassword,
+		"password": password,
 	}, nil)
+
 	assertStatus(t, rec, http.StatusOK)
 
-	token, _ := decode(t, rec)["access_token"].(string)
+	body := decode(t, rec)
 
-	if token == "" {
+	access, _ := body["access_token"].(string)
+	refresh, _ := body["refresh_token"].(string)
+
+	if access == "" {
 		t.Fatal("login returned an empty access_token")
 	}
 
-	return userID, token
+	if refresh == "" {
+		t.Fatal("login returned an empty refresh_token")
+	}
+
+	return session{Access: access, Refresh: refresh}
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +214,7 @@ func registerAndLogin(t *testing.T, router *gin.Engine, email, username string) 
 
 func TestRegister_Success(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	rec := do(t, router, http.MethodPost, "/auth/register", registerPayload("alice@example.com", "alice"), nil)
 
@@ -206,7 +249,7 @@ func TestRegister_Success(t *testing.T) {
 
 func TestRegister_PasswordIsHashed(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	do(t, router, http.MethodPost, "/auth/register", registerPayload("bob@example.com", "bob"), nil)
 
@@ -233,7 +276,7 @@ func TestRegister_PasswordIsHashed(t *testing.T) {
 // twice by changing the capitalisation.
 func TestRegister_NormalizesEmail(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	rec := do(t, router, http.MethodPost, "/auth/register", registerPayload("Carol@Example.COM", "carol"), nil)
 
@@ -256,7 +299,7 @@ func TestRegister_NormalizesEmail(t *testing.T) {
 
 func TestRegister_DuplicateEmail(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	payload := registerPayload("dup@example.com", "dup")
 
@@ -274,7 +317,7 @@ func TestRegister_DuplicateEmail(t *testing.T) {
 
 func TestRegister_DuplicateUsername(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	assertStatus(t,
 		do(t, router, http.MethodPost, "/auth/register", registerPayload("first@example.com", "sameuser"), nil),
@@ -295,7 +338,7 @@ func TestRegister_DuplicateUsername(t *testing.T) {
 // and the insert must still be rejected — with 409, not 500.
 func TestRegister_LosesUniqueIndexRace(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	repo.raceOnNextCreate(&model.User{
 		Email:        "race@example.com",
@@ -312,7 +355,7 @@ func TestRegister_LosesUniqueIndexRace(t *testing.T) {
 
 func TestRegister_ValidationErrors(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	cases := []struct {
 		name string
@@ -352,7 +395,7 @@ func TestRegister_ValidationErrors(t *testing.T) {
 // 500 with a generic message, instead of leaking the driver error.
 func TestRegister_DatabaseFailure(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	repo.setFailure(errors.New("dial tcp 127.0.0.1:5432: connection refused"))
 
@@ -372,7 +415,7 @@ func TestRegister_DatabaseFailure(t *testing.T) {
 
 func TestLogin_Success(t *testing.T) {
 
-	router, repo, cfg := newTestServer(t)
+	router, repo, _, cfg := newTestServer(t)
 
 	do(t, router, http.MethodPost, "/auth/register", registerPayload("erin@example.com", "erin"), nil)
 
@@ -391,6 +434,14 @@ func TestLogin_Success(t *testing.T) {
 
 	if want := cfg.JWTAccessExpire.Seconds(); body["expires_in"] != want {
 		t.Errorf("expires_in = %v, want %v", body["expires_in"], want)
+	}
+
+	if want := cfg.JWTRefreshExpire.Seconds(); body["refresh_expires_in"] != want {
+		t.Errorf("refresh_expires_in = %v, want %v", body["refresh_expires_in"], want)
+	}
+
+	if refresh, _ := body["refresh_token"].(string); refresh == "" {
+		t.Error("login did not return a refresh_token")
 	}
 
 	token, _ := body["access_token"].(string)
@@ -426,13 +477,10 @@ func TestLogin_Success(t *testing.T) {
 // lifetime out of pkg/jwt and into JWT_ACCESS_EXPIRE.
 func TestLogin_RespectsConfiguredTTL(t *testing.T) {
 
-	repo := newFakeUserRepo()
-
 	cfg := testConfig()
 	cfg.JWTAccessExpire = 90 * time.Minute
 
-	authHandler := handler.NewAuthHandler(service.NewAuthService(repo, cfg))
-	router := routes.Setup(authHandler, handler.NewHealthHandler(nil), cfg)
+	router, _, _, _ := newTestServerWithConfig(t, cfg)
 
 	do(t, router, http.MethodPost, "/auth/register", registerPayload("frank@example.com", "frank"), nil)
 
@@ -463,7 +511,7 @@ func TestLogin_RespectsConfiguredTTL(t *testing.T) {
 
 func TestLogin_WrongPassword(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	do(t, router, http.MethodPost, "/auth/register", registerPayload("grace@example.com", "grace"), nil)
 
@@ -480,7 +528,7 @@ func TestLogin_WrongPassword(t *testing.T) {
 // an unknown address and a wrong password must produce the same answer.
 func TestLogin_UnknownEmailIsIndistinguishable(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	do(t, router, http.MethodPost, "/auth/register", registerPayload("heidi@example.com", "heidi"), nil)
 
@@ -505,7 +553,7 @@ func TestLogin_UnknownEmailIsIndistinguishable(t *testing.T) {
 
 func TestLogin_EmailIsCaseInsensitive(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	do(t, router, http.MethodPost, "/auth/register", registerPayload("ivan@example.com", "ivan"), nil)
 
@@ -525,7 +573,7 @@ func TestLogin_EmailIsCaseInsensitive(t *testing.T) {
 // address trimmed before validation.
 func TestEmailWithSurroundingWhitespaceIsRejected(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	do(t, router, http.MethodPost, "/auth/register", registerPayload("karl@example.com", "karl"), nil)
 
@@ -543,7 +591,7 @@ func TestEmailWithSurroundingWhitespaceIsRejected(t *testing.T) {
 // account from minting a token.
 func TestLogin_InactiveAccount(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	do(t, router, http.MethodPost, "/auth/register", registerPayload("judy@example.com", "judy"), nil)
 
@@ -570,7 +618,7 @@ func TestLogin_InactiveAccount(t *testing.T) {
 
 func TestLogin_ValidationErrors(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	cases := []struct {
 		name string
@@ -596,7 +644,7 @@ func TestLogin_ValidationErrors(t *testing.T) {
 
 func TestLogin_DatabaseFailure(t *testing.T) {
 
-	router, repo, _ := newTestServer(t)
+	router, repo, _, _ := newTestServer(t)
 
 	repo.setFailure(errors.New("dial tcp 127.0.0.1:5432: connection refused"))
 
@@ -615,32 +663,87 @@ func TestLogin_DatabaseFailure(t *testing.T) {
 
 func TestMe_Success(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
-	userID, token := registerAndLogin(t, router, "niaj@example.com", "niaj")
+	signedIn := registerAndLogin(t, router, "niaj@example.com", "niaj")
 
-	rec := do(t, router, http.MethodGet, "/auth/me", nil, map[string]string{
-		"Authorization": "Bearer " + token,
-	})
+	rec := do(t, router, http.MethodGet, "/auth/me", nil, signedIn.bearer())
 
 	assertStatus(t, rec, http.StatusOK)
 
 	body := decode(t, rec)
 
-	if body["user_id"] != userID {
-		t.Errorf("user_id = %v, want %v", body["user_id"], userID)
+	if body["id"] != signedIn.UserID {
+		t.Errorf("id = %v, want %v", body["id"], signedIn.UserID)
 	}
 
 	if body["email"] != "niaj@example.com" {
 		t.Errorf("email = %v, want niaj@example.com", body["email"])
 	}
+
+	if body["username"] != "niaj" {
+		t.Errorf("username = %v, want niaj", body["username"])
+	}
+
+	if body["status"] != "active" {
+		t.Errorf("status = %v, want active", body["status"])
+	}
+
+	// The profile is read from the database, so login must have recorded the
+	// timestamp for it to be there.
+	if body["last_login_at"] == nil {
+		t.Error("last_login_at is null after signing in")
+	}
+
+	if strings.Contains(rec.Body.String(), "password") {
+		t.Errorf("profile leaks password material: %s", rec.Body.String())
+	}
+}
+
+// TestMe_ReadsFromDatabase is the guard for the gap the earlier suite recorded
+// as a known issue: /auth/me used to echo the token's claims, so an account
+// suspended after its token was issued kept working until the token expired.
+func TestMe_ReadsFromDatabase(t *testing.T) {
+
+	router, repo, _, _ := newTestServer(t)
+
+	signedIn := registerAndLogin(t, router, "peggy@example.com", "peggy")
+
+	stored, err := repo.GetByEmail("peggy@example.com")
+	if err != nil {
+		t.Fatalf("user lookup failed: %v", err)
+	}
+
+	stored.Status = "suspended"
+	repo.insert(stored)
+
+	// The access token is still perfectly valid and unexpired.
+	rec := do(t, router, http.MethodGet, "/auth/me", nil, signedIn.bearer())
+
+	assertStatus(t, rec, http.StatusForbidden)
+	assertError(t, rec, "account is not active")
+}
+
+// TestMe_DeletedUser covers a token whose account no longer exists.
+func TestMe_DeletedUser(t *testing.T) {
+
+	router, repo, _, _ := newTestServer(t)
+
+	signedIn := registerAndLogin(t, router, "quinn@example.com", "quinn")
+
+	repo.deleteAll()
+
+	rec := do(t, router, http.MethodGet, "/auth/me", nil, signedIn.bearer())
+
+	assertStatus(t, rec, http.StatusUnauthorized)
+	assertError(t, rec, "user no longer exists")
 }
 
 func TestMe_Unauthorized(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
-	_, validToken := registerAndLogin(t, router, "olivia@example.com", "olivia")
+	validToken := registerAndLogin(t, router, "olivia@example.com", "olivia").Access
 
 	foreignSecret, err := jwt.GenerateAccessToken(
 		uuid.NewString(),
@@ -687,7 +790,7 @@ func TestMe_Unauthorized(t *testing.T) {
 
 func TestMe_ExpiredToken(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	expired, err := jwt.GenerateAccessToken(uuid.NewString(), "peggy@example.com", testJWTSecret, -time.Minute)
 	if err != nil {
@@ -707,7 +810,7 @@ func TestMe_ExpiredToken(t *testing.T) {
 // wired into the middleware.
 func TestMe_RejectsForeignIssuer(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	claims := jwt.Claims{
 		UserID: uuid.NewString(),
@@ -733,7 +836,7 @@ func TestMe_RejectsForeignIssuer(t *testing.T) {
 
 func TestMe_RejectsAlgNone(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	claims := jwt.Claims{
 		UserID: uuid.NewString(),
@@ -766,7 +869,7 @@ func TestMe_RejectsAlgNone(t *testing.T) {
 // — the handler is deliberately constructed with a nil *gorm.DB here.
 func TestHealthz(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	rec := do(t, router, http.MethodGet, "/healthz", nil, nil)
 
@@ -781,7 +884,7 @@ func TestHealthz(t *testing.T) {
 // outside the /auth group.
 func TestHealthzNeedsNoToken(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	rec := do(t, router, http.MethodGet, "/healthz", nil, nil)
 
@@ -792,7 +895,7 @@ func TestHealthzNeedsNoToken(t *testing.T) {
 
 func TestUnknownRoutes(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	cases := []struct {
 		method string
@@ -800,9 +903,11 @@ func TestUnknownRoutes(t *testing.T) {
 	}{
 		{http.MethodGet, "/auth/register"},
 		{http.MethodGet, "/auth/login"},
-		{http.MethodPost, "/auth/me"},
+		{http.MethodDelete, "/auth/me"},
 		{http.MethodGet, "/auth/refresh"},
 		{http.MethodGet, "/auth/logout"},
+		{http.MethodGet, "/auth/change-password"},
+		{http.MethodGet, "/auth/sessions"},
 		{http.MethodGet, "/"},
 	}
 
@@ -823,11 +928,12 @@ func TestUnknownRoutes(t *testing.T) {
 // End-to-end
 // ---------------------------------------------------------------------------
 
-// TestFullAuthFlow walks the same path scripts/test_api.sh walks:
-// register -> login -> call a protected route with the issued token.
+// TestFullAuthFlow walks the whole lifecycle the way a client does:
+// register, sign in, read the profile, edit it, refresh the session, then
+// sign out and confirm the session is really gone.
 func TestFullAuthFlow(t *testing.T) {
 
-	router, _, _ := newTestServer(t)
+	router, _, _, _ := newTestServer(t)
 
 	const (
 		email    = "victor@example.com"
@@ -839,22 +945,51 @@ func TestFullAuthFlow(t *testing.T) {
 
 	userID, _ := decode(t, rec)["id"].(string)
 
-	rec = do(t, router, http.MethodPost, "/auth/login", map[string]string{
-		"email":    email,
-		"password": validPassword,
+	signedIn := loginAs(t, router, email, validPassword)
+
+	rec = do(t, router, http.MethodGet, "/auth/me", nil, signedIn.bearer())
+	assertStatus(t, rec, http.StatusOK)
+
+	if got := decode(t, rec)["id"]; got != userID {
+		t.Errorf("/auth/me id = %v, want the id returned by register (%v)", got, userID)
+	}
+
+	rec = do(t, router, http.MethodPatch, "/auth/me", map[string]string{
+		"full_name": "Victor Nguyen",
+	}, signedIn.bearer())
+	assertStatus(t, rec, http.StatusOK)
+
+	if got := decode(t, rec)["full_name"]; got != "Victor Nguyen" {
+		t.Errorf("full_name = %v, want Victor Nguyen", got)
+	}
+
+	rec = do(t, router, http.MethodPost, "/auth/refresh", map[string]string{
+		"refresh_token": signedIn.Refresh,
 	}, nil)
 	assertStatus(t, rec, http.StatusOK)
 
-	token, _ := decode(t, rec)["access_token"].(string)
+	rotated := decode(t, rec)
+	newRefresh, _ := rotated["refresh_token"].(string)
+	newAccess, _ := rotated["access_token"].(string)
+
+	if newRefresh == signedIn.Refresh {
+		t.Error("refresh returned the same refresh token; it must rotate")
+	}
 
 	rec = do(t, router, http.MethodGet, "/auth/me", nil, map[string]string{
-		"Authorization": "Bearer " + token,
+		"Authorization": "Bearer " + newAccess,
 	})
 	assertStatus(t, rec, http.StatusOK)
 
-	if got := decode(t, rec)["user_id"]; got != userID {
-		t.Errorf("/auth/me user_id = %v, want the id returned by register (%v)", got, userID)
-	}
+	rec = do(t, router, http.MethodPost, "/auth/logout", map[string]string{
+		"refresh_token": newRefresh,
+	}, map[string]string{"Authorization": "Bearer " + newAccess})
+	assertStatus(t, rec, http.StatusOK)
+
+	rec = do(t, router, http.MethodPost, "/auth/refresh", map[string]string{
+		"refresh_token": newRefresh,
+	}, nil)
+	assertStatus(t, rec, http.StatusUnauthorized)
 }
 
 // ---------------------------------------------------------------------------

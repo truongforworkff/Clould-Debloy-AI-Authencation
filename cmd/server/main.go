@@ -80,7 +80,9 @@ func run() error {
 	log.Println("migrations applied")
 
 	userRepo := repository.NewUserRepository(db)
-	authService := service.NewAuthService(userRepo, cfg)
+	refreshRepo := repository.NewRefreshTokenRepository(db)
+
+	authService := service.NewAuthService(userRepo, refreshRepo, cfg)
 
 	authHandler := handler.NewAuthHandler(authService)
 	healthHandler := handler.NewHealthHandler(db)

@@ -122,3 +122,112 @@ Authorization: {{token}}
 ### Me với token rác — 401 {"error":"invalid token"}
 GET {{baseUrl}}/auth/me
 Authorization: Bearer khong.phai.jwt
+
+### ---------------------------------------------------------------------------
+### Refresh token và quản lý phiên
+### ---------------------------------------------------------------------------
+
+### Lấy refresh token từ response login ở trên
+@refreshToken = {{login.response.body.refresh_token}}
+
+### Refresh — 200, trả cặp token mới. Không cần access token.
+# Refresh token cũ chết ngay sau lệnh này (xoay vòng).
+# @name refresh
+POST {{baseUrl}}/auth/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "{{refreshToken}}"
+}
+
+### Dùng lại refresh token cũ — 401, và mọi phiên của user bị thu hồi
+# Đây là cơ chế phát hiện token bị đánh cắp: token đã tiêu mà còn được dùng
+# nghĩa là có hai bên đang giữ nó.
+POST {{baseUrl}}/auth/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "{{refreshToken}}"
+}
+
+### Refresh token lạ — 401 {"error":"invalid or expired refresh token"}
+POST {{baseUrl}}/auth/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "khong-phai-token-cua-server-nay"
+}
+
+### Token mới sau khi xoay vòng
+@rotatedToken = {{refresh.response.body.refresh_token}}
+@newAccessToken = {{refresh.response.body.access_token}}
+
+### ---------------------------------------------------------------------------
+### Hồ sơ người dùng
+### ---------------------------------------------------------------------------
+
+### Cập nhật hồ sơ — 200
+# Field không gửi thì giữ nguyên; gửi "" thì xoá.
+PATCH {{baseUrl}}/auth/me
+Content-Type: application/json
+Authorization: Bearer {{newAccessToken}}
+
+{
+  "full_name": "Nguyen Van A",
+  "avatar_url": "https://example.com/avatar.png"
+}
+
+### Chỉ đổi một field — field còn lại không bị xoá
+PATCH {{baseUrl}}/auth/me
+Content-Type: application/json
+Authorization: Bearer {{newAccessToken}}
+
+{
+  "full_name": "Nguyen Van B"
+}
+
+### Xoá full_name bằng chuỗi rỗng
+PATCH {{baseUrl}}/auth/me
+Content-Type: application/json
+Authorization: Bearer {{newAccessToken}}
+
+{
+  "full_name": ""
+}
+
+### Đổi mật khẩu — 200, thu hồi toàn bộ phiên đang đăng nhập
+POST {{baseUrl}}/auth/change-password
+Content-Type: application/json
+Authorization: Bearer {{newAccessToken}}
+
+{
+  "current_password": "{{password}}",
+  "new_password": "MatKhauMoi456!"
+}
+
+### Sai mật khẩu hiện tại — 401 {"error":"current password is incorrect"}
+POST {{baseUrl}}/auth/change-password
+Content-Type: application/json
+Authorization: Bearer {{newAccessToken}}
+
+{
+  "current_password": "sai-mat-khau",
+  "new_password": "MatKhauMoi456!"
+}
+
+### ---------------------------------------------------------------------------
+### Đăng xuất
+### ---------------------------------------------------------------------------
+
+### Logout — 200, chỉ kết thúc đúng phiên gửi kèm
+POST {{baseUrl}}/auth/logout
+Content-Type: application/json
+Authorization: Bearer {{newAccessToken}}
+
+{
+  "refresh_token": "{{rotatedToken}}"
+}
+
+### Logout tất cả thiết bị — 200
+POST {{baseUrl}}/auth/logout-all
+Authorization: Bearer {{newAccessToken}}

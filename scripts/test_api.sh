@@ -88,6 +88,7 @@ SUFFIX="$(date +%s)$$"
 EMAIL="smoke${SUFFIX}@example.com"
 USERNAME="smoke${SUFFIX}"
 PASSWORD="Secret123!"
+NEW_PASSWORD="DoiMatKhau456!"
 
 printf '\n%sAuth API smoke test%s  →  %s\n' "$GREEN" "$RESET" "$BASE_URL"
 printf '%stest user: %s%s\n\n' "$DIM" "$EMAIL" "$RESET"
@@ -149,12 +150,16 @@ check "email sai định dạng → 400" 400
 request POST /auth/login "{\"email\":\"${EMAIL}\"}"
 check "thiếu password → 400" 400
 
-request POST /auth/login "{\"email\":\"${EMAIL}\",\"password\":\"${PASSWORD}\"}"
+LOGIN_BODY="{\"email\":\"${EMAIL}\",\"password\":\"${PASSWORD}\"}"
+
+request POST /auth/login "$LOGIN_BODY"
 check "đăng nhập đúng → 200" 200
 
 TOKEN="$(json_field access_token)"
+REFRESH="$(json_field refresh_token)"
 TOKEN_TYPE="$(json_field token_type)"
 EXPIRES_IN="$(json_field expires_in)"
+REFRESH_EXPIRES_IN="$(json_field refresh_expires_in)"
 
 if [ -n "$TOKEN" ]; then
   ok "login trả access_token" "$(printf '%s' "$TOKEN" | cut -c1-24)…"
@@ -172,6 +177,25 @@ if [ -n "$EXPIRES_IN" ] && [ "$EXPIRES_IN" -gt 0 ] 2>/dev/null; then
   ok "expires_in = ${EXPIRES_IN}s" "($((EXPIRES_IN / 60)) phút, theo JWT_ACCESS_EXPIRE)"
 else
   bad "expires_in không hợp lệ:" "${EXPIRES_IN:-<rỗng>}"
+fi
+
+if [ -n "$REFRESH" ]; then
+  ok "login trả refresh_token" "$(printf '%s' "$REFRESH" | cut -c1-16)…"
+else
+  bad "login không trả về refresh_token"
+fi
+
+# Refresh token phải là chuỗi mở, không phải JWT — JWT tự xác thực nên không thu hồi được.
+if printf '%s' "$REFRESH" | grep -qE '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$'; then
+  bad "refresh_token trông giống JWT, không thu hồi được"
+else
+  ok "refresh_token là chuỗi mở nên thu hồi được"
+fi
+
+if [ -n "$REFRESH_EXPIRES_IN" ] && [ "$REFRESH_EXPIRES_IN" -gt "$EXPIRES_IN" ] 2>/dev/null; then
+  ok "refresh_expires_in = ${REFRESH_EXPIRES_IN}s" "($((REFRESH_EXPIRES_IN / 3600)) giờ)"
+else
+  bad "refresh_expires_in không hợp lệ:" "${REFRESH_EXPIRES_IN:-<rỗng>}"
 fi
 
 echo
@@ -195,13 +219,154 @@ check "token bị sửa → 401" 401
 request GET /auth/me "" "Bearer ${TOKEN}"
 check "token hợp lệ → 200" 200
 
-ME_ID="$(json_field user_id)"
+ME_ID="$(json_field id)"
+LAST_LOGIN="$(json_field last_login_at)"
 
 if [ -n "$USER_ID" ] && [ "$ME_ID" = "$USER_ID" ]; then
-  ok "user_id khớp với lúc register" "($ME_ID)"
+  ok "id khớp với lúc register" "($ME_ID)"
 else
-  bad "user_id không khớp:" "/auth/me trả ${ME_ID:-<rỗng>}, register trả ${USER_ID:-<rỗng>}"
+  bad "id không khớp:" "/auth/me trả ${ME_ID:-<rỗng>}, register trả ${USER_ID:-<rỗng>}"
 fi
+
+if [ -n "$LAST_LOGIN" ] && [ "$LAST_LOGIN" != "null" ]; then
+  ok "last_login_at được ghi khi đăng nhập"
+else
+  bad "last_login_at vẫn null sau khi đăng nhập"
+fi
+
+echo
+echo "POST /auth/refresh"
+
+request POST /auth/refresh "{\"refresh_token\":\"${REFRESH}\"}"
+check "đổi refresh token → 200" 200
+
+ROTATED="$(json_field refresh_token)"
+
+if [ -n "$ROTATED" ] && [ "$ROTATED" != "$REFRESH" ]; then
+  ok "refresh token được xoay vòng (khác token cũ)"
+else
+  bad "refresh token không đổi sau khi refresh"
+fi
+
+request POST /auth/refresh "{\"refresh_token\":\"${REFRESH}\"}"
+check "dùng lại token cũ → 401" 401
+
+request POST /auth/refresh "{\"refresh_token\":\"${ROTATED}\"}"
+check "token xoay vòng cũng chết sau khi phát hiện tái sử dụng → 401" 401
+
+request POST /auth/refresh '{"refresh_token":"khong-ton-tai"}'
+check "refresh token lạ → 401" 401
+
+request POST /auth/refresh '{}'
+check "thiếu refresh_token → 400" 400
+
+# Mọi phiên vừa bị thu hồi, đăng nhập lại để có phiên mới.
+request POST /auth/login "$LOGIN_BODY"
+TOKEN="$(json_field access_token)"
+REFRESH="$(json_field refresh_token)"
+AUTH="Bearer ${TOKEN}"
+
+echo
+echo "PATCH /auth/me"
+
+request PATCH /auth/me '{"full_name":"Nguyen Van A"}' "$AUTH"
+check "cập nhật full_name → 200" 200
+
+if [ "$(json_field full_name)" = "Nguyen Van A" ]; then
+  ok "full_name đã được lưu"
+else
+  bad "full_name không được lưu"
+fi
+
+request PATCH /auth/me '{"avatar_url":"https://example.com/a.png"}' "$AUTH"
+check "cập nhật avatar_url → 200" 200
+
+if [ "$(json_field full_name)" = "Nguyen Van A" ]; then
+  ok "full_name không bị xoá khi chỉ gửi avatar_url"
+else
+  bad "full_name bị mất khi PATCH field khác"
+fi
+
+request PATCH /auth/me '{"email":"doi@example.com"}' "$AUTH"
+
+if [ "$(json_field email)" = "$EMAIL" ]; then
+  ok "PATCH /auth/me không đổi được email"
+else
+  bad "PATCH /auth/me đã đổi email"
+fi
+
+request PATCH /auth/me '{"full_name":"x"}'
+check "PATCH không có token → 401" 401
+
+echo
+echo "POST /auth/logout"
+
+LOGOUT_BODY="{\"refresh_token\":\"${REFRESH}\"}"
+
+request POST /auth/logout "$LOGOUT_BODY"
+check "logout không có access token → 401" 401
+
+request POST /auth/logout "$LOGOUT_BODY" "$AUTH"
+check "logout → 200" 200
+
+request POST /auth/refresh "$LOGOUT_BODY"
+check "refresh token sau logout → 401" 401
+
+request POST /auth/logout "$LOGOUT_BODY" "$AUTH"
+check "logout lại lần nữa vẫn 200 (idempotent)" 200
+
+echo
+echo "POST /auth/change-password"
+
+# Đăng nhập trên hai "thiết bị" để kiểm tra đổi mật khẩu cắt hết phiên.
+request POST /auth/login "$LOGIN_BODY"
+DEVICE_A_TOKEN="$(json_field access_token)"
+AUTH_A="Bearer ${DEVICE_A_TOKEN}"
+
+request POST /auth/login "$LOGIN_BODY"
+DEVICE_B_REFRESH="$(json_field refresh_token)"
+
+request POST /auth/change-password "{\"current_password\":\"sai-mat-khau\",\"new_password\":\"${NEW_PASSWORD}\"}" "$AUTH_A"
+check "sai mật khẩu hiện tại → 401" 401
+
+request POST /auth/change-password "{\"current_password\":\"${PASSWORD}\",\"new_password\":\"123\"}" "$AUTH_A"
+check "mật khẩu mới quá ngắn → 400" 400
+
+request POST /auth/change-password "{\"current_password\":\"${PASSWORD}\",\"new_password\":\"${NEW_PASSWORD}\"}" "$AUTH_A"
+check "đổi mật khẩu → 200" 200
+
+request POST /auth/refresh "{\"refresh_token\":\"${DEVICE_B_REFRESH}\"}"
+check "phiên thiết bị khác bị cắt → 401" 401
+
+request POST /auth/login "$LOGIN_BODY"
+check "mật khẩu cũ không dùng được nữa → 401" 401
+
+NEW_LOGIN_BODY="{\"email\":\"${EMAIL}\",\"password\":\"${NEW_PASSWORD}\"}"
+
+request POST /auth/login "$NEW_LOGIN_BODY"
+check "đăng nhập bằng mật khẩu mới → 200" 200
+AUTH_NEW="Bearer $(json_field access_token)"
+
+echo
+echo "POST /auth/logout-all"
+
+request POST /auth/login "$NEW_LOGIN_BODY"
+SESSION_A="$(json_field refresh_token)"
+
+request POST /auth/login "$NEW_LOGIN_BODY"
+SESSION_B="$(json_field refresh_token)"
+
+request POST /auth/logout-all
+check "logout-all không có token → 401" 401
+
+request POST /auth/logout-all "" "$AUTH_NEW"
+check "logout-all → 200" 200
+
+request POST /auth/refresh "{\"refresh_token\":\"${SESSION_A}\"}"
+check "phiên 1 bị cắt → 401" 401
+
+request POST /auth/refresh "{\"refresh_token\":\"${SESSION_B}\"}"
+check "phiên 2 bị cắt → 401" 401
 
 printf '\n%s─────────────────────────────────────%s\n' "$DIM" "$RESET"
 printf 'passed: %s%d%s   failed: %s%d%s\n\n' "$GREEN" "$PASS" "$RESET" "$([ "$FAIL" -gt 0 ] && printf '%s' "$RED")" "$FAIL" "$RESET"

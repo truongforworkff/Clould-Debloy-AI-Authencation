@@ -174,6 +174,15 @@ func (r *fakeUserRepo) insert(user *model.User) {
 	r.storeLocked(user)
 }
 
+// deleteAll empties the table, to test a token whose account is gone.
+func (r *fakeUserRepo) deleteAll() {
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.users = make(map[uuid.UUID]*model.User)
+}
+
 // count reports how many users are currently stored.
 func (r *fakeUserRepo) count() int {
 

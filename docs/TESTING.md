@@ -11,13 +11,22 @@ Mọi lệnh chạy từ thư mục gốc của repo.
 
 ## Service có gì
 
-| Method | Path             | Cần token  | Mô tả                                     |
-| ------ | ---------------- | ---------- | ----------------------------------------- |
-| GET    | `/healthz`       | không      | Liveness, không chạm database              |
-| GET    | `/readyz`        | không      | Readiness, ping database                   |
-| POST   | `/auth/register` | không      | Tạo tài khoản                              |
-| POST   | `/auth/login`    | không      | Đổi email + password lấy access token      |
-| GET    | `/auth/me`       | Bearer JWT | Trả `user_id`, `email` đọc từ claims        |
+| Method | Path                    | Cần token  | Mô tả                                        |
+| ------ | ----------------------- | ---------- | -------------------------------------------- |
+| GET    | `/healthz`              | không      | Liveness, không chạm database                 |
+| GET    | `/readyz`               | không      | Readiness, ping database                      |
+| POST   | `/auth/register`        | không      | Tạo tài khoản                                 |
+| POST   | `/auth/login`           | không      | Đổi email + password lấy cặp token            |
+| POST   | `/auth/refresh`         | không      | Đổi refresh token lấy cặp token mới           |
+| GET    | `/auth/me`              | Bearer JWT | Hồ sơ, đọc từ database                        |
+| PATCH  | `/auth/me`              | Bearer JWT | Sửa `full_name`, `avatar_url`                 |
+| POST   | `/auth/change-password` | Bearer JWT | Đổi mật khẩu, thu hồi mọi phiên               |
+| POST   | `/auth/logout`          | Bearer JWT | Kết thúc một phiên                            |
+| POST   | `/auth/logout-all`      | Bearer JWT | Kết thúc mọi phiên của tài khoản              |
+
+`/auth/refresh` cố tình không cần access token: người dùng gọi nó đúng vào lúc
+access token đã hết hạn, đòi token ở đây thì endpoint vô dụng. Refresh token
+trong body chính là thứ xác thực.
 
 Mã trả về:
 
@@ -175,7 +184,7 @@ chmod +x scripts/test_api.sh
 ./scripts/test_api.sh
 ```
 
-25 case gọi HTTP thật vào server thật, đi qua database thật.
+55 case gọi HTTP thật vào server thật, đi qua database thật.
 
 Kết quả:
 
@@ -190,33 +199,58 @@ POST /auth/register
   OK [201] dang ky user moi -> 201
   OK [409] email trung -> 409
   OK [409] username trung -> 409
-  OK [409] email viet hoa van la trung -> 409
-  OK [400] email sai dinh dang -> 400
-  OK [400] password duoi 8 ky tu -> 400
-  OK [400] username khong alphanum -> 400
-  OK [400] JSON hong -> 400
+  ... 5 case validate nua
 
 POST /auth/login
-  OK [401] sai mat khau -> 401
-  OK [401] email khong ton tai -> 401
-  OK [400] email sai dinh dang -> 400
-  OK [400] thieu password -> 400
   OK [200] dang nhap dung -> 200
   OK login tra access_token eyJhbGciOiJIUzI1NiIsInR5...
-  OK token_type = Bearer
+  OK login tra refresh_token tKy-5vL-LzQPO3Lh...
+  OK refresh_token la chuoi mo (khong phai JWT) nen thu hoi duoc
   OK expires_in = 900s (15 phut, theo JWT_ACCESS_EXPIRE)
+  OK refresh_expires_in = 604800s (168 gio)
+  ... 4 case that bai nua
 
 GET /auth/me
-  OK [401] khong co Authorization -> 401
-  OK [401] thieu prefix Bearer -> 401
-  OK [401] sai scheme -> 401
-  OK [401] token rac -> 401
-  OK [401] token bi sua -> 401
   OK [200] token hop le -> 200
-  OK user_id khop voi luc register (f23e5bdf-...)
+  OK id khop voi luc register (7503bed8-...)
+  OK last_login_at duoc ghi khi dang nhap
+  ... 5 case tu choi token xau
+
+POST /auth/refresh
+  OK [200] doi refresh token -> 200
+  OK refresh token duoc xoay vong (khac token cu)
+  OK [401] dung lai token cu -> 401
+  OK [401] token xoay vong cung chet sau khi phat hien tai su dung -> 401
+  OK [401] refresh token la -> 401
+  OK [400] thieu refresh_token -> 400
+
+PATCH /auth/me
+  OK [200] cap nhat full_name -> 200
+  OK full_name da duoc luu
+  OK full_name khong bi xoa khi chi gui avatar_url
+  OK PATCH /auth/me khong doi duoc email
+  OK [401] PATCH khong co token -> 401
+
+POST /auth/logout
+  OK [200] logout -> 200
+  OK [401] refresh token sau logout -> 401
+  OK [200] logout lai lan nua van 200 (idempotent)
+  OK [401] logout khong co access token -> 401
+
+POST /auth/change-password
+  OK [401] sai mat khau hien tai -> 401
+  OK [200] doi mat khau -> 200
+  OK [401] phien thiet bi khac bi cat -> 401
+  OK [401] mat khau cu khong dung duoc nua -> 401
+  OK [200] dang nhap bang mat khau moi -> 200
+
+POST /auth/logout-all
+  OK [200] logout-all -> 200
+  OK [401] phien 1 bi cat -> 401
+  OK [401] phien 2 bi cat -> 401
 
 -------------------------------------
-passed: 25   failed: 0
+passed: 55   failed: 0
 ```
 
 Script tự sinh email và username ngẫu nhiên theo timestamp nên chạy lại bao
@@ -329,8 +363,12 @@ phía sau dùng lại.
 
 | File                             | Nội dung                                                       |
 | -------------------------------- | -------------------------------------------------------------- |
-| `test/api/auth_api_test.go`      | Test HTTP cho cả 5 endpoint qua router thật                     |
+| `test/api/auth_api_test.go`      | Test HTTP cho register, login, me, health, routing              |
+| `test/api/session_api_test.go`   | Refresh token, xoay vòng, phát hiện tái sử dụng, logout         |
+| `test/api/profile_api_test.go`   | Sửa hồ sơ, đổi mật khẩu, `last_login_at`                        |
 | `test/api/fake_repo_test.go`     | `UserRepository` giả lập bằng map trong RAM, thay cho Postgres  |
+| `test/api/fake_refresh_repo_test.go` | `RefreshTokenRepository` giả lập                            |
+| `pkg/token/opaque_test.go`       | Sinh và băm refresh token: độ dài, ngẫu nhiên, không lộ token   |
 | `pkg/jwt/jwt_test.go`            | Ký và verify token, hết hạn, sai secret, `alg=none`, sai issuer |
 | `internal/config/config_test.go` | Đọc biến môi trường, giá trị mặc định, validate                 |
 | `scripts/test_api.sh`            | Smoke test 25 case với server thật, bản bash                    |
@@ -401,7 +439,8 @@ chạy **đồng thời**. Smoke test chạy tuần tự nên không dựng đư
 
 ### `GET /auth/me`
 
-- Token hợp lệ trả 200, `user_id` khớp id lúc register
+- Token hợp lệ trả 200, `id` khớp id lúc register, kèm `username`, `status`,
+  `last_login_at`, `created_at`
 - Thiếu header `Authorization` trả 401 `missing authorization header`
 - Thiếu prefix `Bearer `, sai scheme `Basic`, viết thường `bearer` trả 401
   `invalid authorization format`
@@ -409,6 +448,61 @@ chạy **đồng thời**. Smoke test chạy tuần tự nên không dựng đư
 - Token hết hạn trả 401
 - Token có issuer khác trả 401
 - Token `alg=none` trả 401, chặn tấn công algorithm confusion ngay tầng HTTP
+- Hồ sơ đọc từ database: tài khoản bị khoá **sau khi** token được cấp trả 403
+  ngay lập tức, không đợi token hết hạn
+- Tài khoản đã bị xoá trả 401 `user no longer exists`
+
+### `POST /auth/refresh`
+
+- Đổi token thành công trả 200 kèm cặp token mới
+- Refresh token được xoay vòng: token cũ bị thu hồi ngay, dùng lại trả 401
+- **Phát hiện tái sử dụng**: dùng lại token đã tiêu thì *mọi* phiên của tài
+  khoản bị thu hồi, kể cả phiên trên thiết bị khác chưa từng bị đụng tới
+- Token hết hạn, token lạ, token đã thu hồi đều trả cùng một message
+- Tài khoản bị khoá trả 403, không cấp token mới
+- Không cần access token — có access token hay không đều gọi được
+- 3 case validate trả 400
+- Database chết trả 500
+
+### `POST /auth/logout` và `/auth/logout-all`
+
+- Logout thu hồi đúng refresh token gửi kèm, refresh sau đó trả 401
+- Logout trên thiết bị này **không** cắt phiên trên thiết bị khác
+- Không thu hồi được refresh token của người khác, dù đang cầm access token hợp lệ
+- Idempotent: gọi lại lần hai vẫn 200
+- Token lạ vẫn trả 200, không để lộ token nào từng tồn tại
+- Cả hai đều đòi access token
+- `logout-all` cắt mọi phiên của chính người gọi, không đụng tài khoản khác
+- Ghi nhận giới hạn: access token đã cấp vẫn sống tới khi hết hạn sau logout,
+  vì JWT là stateless — xem `TestLogoutDoesNotKillTheAccessToken`
+
+### `PATCH /auth/me`
+
+- Cập nhật `full_name`, `avatar_url` và lưu xuống storage
+- Field không gửi thì giữ nguyên; gửi `""` thì xoá
+- Cắt khoảng trắng thừa hai đầu
+- Không đổi được `email`, `username`, `status`, `id` qua endpoint này
+- 3 case validate trả 400, thiếu token trả 401, tài khoản bị khoá trả 403
+
+### `POST /auth/change-password`
+
+- Đổi thành công: mật khẩu mới đăng nhập được, mật khẩu cũ trả 401
+- Thu hồi **mọi** phiên, kể cả phiên vừa dùng để đổi
+- Sai mật khẩu hiện tại trả 401 và **không** cắt phiên nào
+- 6 case validate trả 400, thiếu token trả 401
+- Database chết trả 500
+
+### `pkg/token`
+
+- Hash trả về khớp `Hash(raw)`, và không chứa token gốc
+- Hash là SHA-256 hex 64 ký tự, tất định để tra cứu được bằng index
+- Token mang đúng 32 byte ngẫu nhiên, base64url an toàn cho URL
+- 1000 lần sinh không trùng nhau
+
+### `LastLoginAt`
+
+- Null trước lần đăng nhập đầu, được ghi sau khi đăng nhập
+- Không lùi về quá khứ ở lần đăng nhập sau
 
 ### Health probe và routing
 
@@ -419,7 +513,8 @@ chạy **đồng thời**. Smoke test chạy tuần tự nên không dựng đư
 
 ### Luồng đầy đủ
 
-- register → login → gọi `/auth/me` bằng token vừa nhận, `user_id` khớp nhau
+- register → login → đọc hồ sơ → sửa hồ sơ → refresh → logout → xác nhận phiên
+  đã chết thật
 
 ---
 
@@ -457,31 +552,32 @@ bao giờ có tác dụng qua HTTP, và người dùng copy-paste email dính d�
 từ chối thay vì được đăng nhập. Muốn chấp nhận thì phải trim trước khi validate.
 Xem `TestEmailWithSurroundingWhitespaceIsRejected`.
 
-**2. `/auth/me` chỉ đọc claims, không tra lại database.**
-
-Sau khi một tài khoản bị khoá hoặc xoá, token đã cấp vẫn dùng được cho tới khi
-hết hạn, mặc định 15 phút. `Login` có chặn tài khoản không active, `/auth/me`
-thì không.
-
-**3. Register để lộ email và username đã tồn tại.**
+**2. Register để lộ email và username đã tồn tại.**
 
 `Login` cố tình trả cùng một message cho "sai email" và "sai mật khẩu" để chống
 dò tài khoản, nhưng `Register` lại trả 409 `email already registered` — vẫn dò
 được danh sách email đã đăng ký qua endpoint này.
 
-**4. Chưa có rate limit ở `/auth/login`.**
+**3. Chưa có rate limit ở `/auth/login`.**
 
 Không có gì cản việc thử mật khẩu liên tục. bcrypt làm chậm nhưng không thay thế
 được rate limit.
 
-**5. Chưa có refresh token.**
+**4. Access token không thu hồi được.**
 
-Model `RefreshToken` đã được migrate và `JWT_REFRESH_EXPIRE` đã đọc được từ
-config, nhưng chưa có endpoint nào dùng.
+Logout và đổi mật khẩu thu hồi refresh token, nhưng access token đã cấp vẫn sống
+tới khi hết hạn vì JWT là stateless. Trong khoảng đó (mặc định 15 phút) nó vẫn
+gọi được các endpoint cần token. Muốn cắt ngay thì phải thêm deny-list hoặc tra
+database mỗi request — cả hai đều đánh đổi hiệu năng. Hiện `/auth/me`,
+`PATCH /auth/me` và `/auth/change-password` **có** tra database nên tài khoản bị
+khoá bị chặn ngay; các endpoint chỉ đọc claims thì không.
 
-**6. `LastLoginAt` không được cập nhật** khi đăng nhập thành công.
+**5. Refresh token hết hạn không được dọn.**
 
-**7. OAuth chưa có gì.**
+`RefreshTokenRepository.DeleteExpired` đã có nhưng chưa được gọi ở đâu. Bảng
+`auth.refresh_tokens` sẽ phình dần. Cần một job định kỳ.
+
+**6. OAuth chưa có gì.**
 
 Model `OAuthIdentity` và các biến `GITHUB_*`, `GITLAB_*` đã sẵn sàng nhưng chưa
 có handler hay service, nên chưa có test cho phần này.

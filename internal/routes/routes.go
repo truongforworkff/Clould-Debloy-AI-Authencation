@@ -26,16 +26,25 @@ func Setup(
 	r.GET("/healthz", healthHandler.Live)
 	r.GET("/readyz", healthHandler.Ready)
 
+	// Public: reachable without an access token. /refresh belongs here because
+	// callers arrive at it exactly when their access token has expired.
 	auth := r.Group("/auth")
 	{
 		auth.POST("/register", authHandler.Register)
 		auth.POST("/login", authHandler.Login)
+		auth.POST("/refresh", authHandler.Refresh)
 	}
 
 	protected := r.Group("/auth")
 	protected.Use(middleware.JWTAuth(cfg))
 	{
 		protected.GET("/me", authHandler.Me)
+		protected.PATCH("/me", authHandler.UpdateMe)
+
+		protected.POST("/change-password", authHandler.ChangePassword)
+
+		protected.POST("/logout", authHandler.Logout)
+		protected.POST("/logout-all", authHandler.LogoutAll)
 	}
 
 	return r
