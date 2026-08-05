@@ -69,9 +69,13 @@ curl http://localhost:8081/auth/me -H "Authorization: Bearer $TOKEN"
 ## Testing
 
 ```bash
-make test              # go test ./... -race -count=1, no database needed
-./scripts/test_api.sh  # curl smoke test against a running server
+go test ./... -race -count=1   # no database needed; `make test` is the shortcut
+./scripts/test_api.sh          # smoke test against a running server
 ```
+
+On Windows there is no `make`; use `go test` directly, `.\scripts\setup.ps1`
+instead of `make setup`, `docker compose up -d --build` instead of `make up`,
+and `.\scripts\test_api.ps1` instead of the shell script (same 25 checks).
 
 `test/api` drives the real router, handlers, service, DTO validation and JWT
 middleware with an in-memory repository standing in for PostgreSQL, so the HTTP

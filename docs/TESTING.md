@@ -13,18 +13,57 @@ Service hiện có 5 endpoint:
 Có 2 cách test, bổ sung cho nhau:
 
 - **Cách 1 — Go test**: nhanh, **không cần Docker, không cần Postgres, không cần chạy server**.
-- **Cách 2 — Smoke test bằng curl**: chạy với server + database thật, kiểm tra luôn cả migration, cấu hình và kết nối.
+- **Cách 2 — Smoke test**: chạy với server + database thật, kiểm tra luôn cả migration, cấu hình và kết nối.
+
+---
+
+## Dùng Windows / PowerShell?
+
+`make` là công cụ Unix, Windows không có sẵn — nhưng **không cần `make`**, nó chỉ
+là shortcut. Bảng đối chiếu:
+
+| Việc cần làm         | macOS / Linux           | Windows (PowerShell 7)          |
+| -------------------- | ----------------------- | ------------------------------- |
+| Chạy test            | `make test`             | `go test ./... -race -count=1`  |
+| Tạo `.env`           | `make setup`            | `.\scripts\setup.ps1`           |
+| Chạy service         | `make up`               | `docker compose up -d --build`  |
+| Xem log              | `make logs`             | `docker compose logs -f app`    |
+| Dừng service         | `make down`             | `docker compose down`           |
+| Smoke test           | `./scripts/test_api.sh` | `.\scripts\test_api.ps1`        |
+
+`scripts/test_api.sh` là script bash nên không chạy trực tiếp trong PowerShell —
+dùng `scripts/test_api.ps1` thay thế, nội dung kiểm tra y hệt (25 case).
+
+Kiểm tra phiên bản PowerShell (cần 7 trở lên):
+
+```powershell
+$PSVersionTable.PSVersion
+# thiếu thì: winget install Microsoft.PowerShell
+```
+
+Nếu PowerShell chặn chạy script (`cannot be loaded because running scripts is
+disabled`), mở quyền cho phiên hiện tại:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+> Muốn dùng `make` trên Windows thì cài qua `winget install GnuWin32.Make` hoặc
+> chạy trong WSL / Git Bash, nhưng hoàn toàn không bắt buộc.
 
 ---
 
 ## Cách 1 — Go test (không cần database)
 
 ```bash
-make test                # go test ./... -race -count=1
-go test ./...            # gọn hơn khi chạy nhanh
-go test ./... -v         # xem từng test case
-go test ./test/api/ -v   # chỉ test API
+go test ./... -race -count=1   # chạy được trên mọi hệ điều hành
+go test ./...                  # gọn hơn khi chạy nhanh
+go test ./... -v               # xem từng test case
+go test ./test/api/ -v         # chỉ test API
 ```
+
+Trên macOS/Linux có thể gõ tắt `make test` (tương đương dòng đầu). Windows thì
+dùng thẳng lệnh `go test` ở trên.
 
 Kết quả mong đợi:
 
@@ -42,6 +81,10 @@ ok  	auth-service/test/api
 | `test/api/fake_repo_test.go`    | `UserRepository` giả lập bằng map trong RAM (thay cho Postgres)  |
 | `pkg/jwt/jwt_test.go`           | Ký / verify token, hết hạn, sai secret, `alg=none`, sai issuer   |
 | `internal/config/config_test.go`| Đọc biến môi trường, giá trị mặc định, validate                  |
+| `scripts/test_api.sh`           | Smoke test 25 case với server thật (bash)                        |
+| `scripts/test_api.ps1`          | Bản PowerShell của script trên, cùng 25 case                     |
+| `scripts/setup.ps1`             | Bản PowerShell của `make setup` — tạo `.env` + JWT_SECRET        |
+| `api/auth.http`                 | Bộ request cho VS Code REST Client / GoLand                      |
 
 Test API dựng đúng chuỗi thật `routes.Setup -> handler -> service -> validate
 DTO -> middleware JWT -> pkg/jwt`, **chỉ thay tầng database** bằng map trong
@@ -111,6 +154,16 @@ go test ./... -cover          # xem độ phủ
 
 ### Bước 1 — Chạy service
 
+**Windows (PowerShell):**
+
+```powershell
+.\scripts\setup.ps1              # tạo .env kèm JWT_SECRET ngẫu nhiên (chỉ lần đầu)
+docker compose up -d --build     # chạy postgres + app
+docker compose logs -f app       # xem log
+```
+
+**macOS / Linux:**
+
 ```bash
 make setup   # tạo .env từ .env.example kèm JWT_SECRET ngẫu nhiên (chỉ lần đầu)
 make up      # build image và chạy postgres + app
@@ -123,20 +176,25 @@ Log báo sẵn sàng:
 auth-service listening on :8081 (env=development)
 ```
 
-Không dùng `make` thì chạy `docker compose up -d --build`. Muốn chạy Go trực
-tiếp trên máy (cần Postgres sẵn có) thì `go run ./cmd/server`.
+Muốn chạy Go trực tiếp trên máy thay vì qua Docker (cần sẵn một Postgres) thì
+sửa `DB_HOST` trong `.env` từ `postgres` thành `localhost` rồi
+`go run ./cmd/server`.
 
 ### Bước 2 — Chạy script test
+
+**Windows (PowerShell):**
+
+```powershell
+.\scripts\test_api.ps1
+.\scripts\test_api.ps1 -BaseUrl http://localhost:8080    # đổi cổng
+```
+
+**macOS / Linux:**
 
 ```bash
 chmod +x scripts/test_api.sh     # chỉ cần lần đầu
 ./scripts/test_api.sh
-```
-
-Đổi cổng nếu cần:
-
-```bash
-BASE_URL=http://localhost:8080 ./scripts/test_api.sh
+BASE_URL=http://localhost:8080 ./scripts/test_api.sh     # đổi cổng
 ```
 
 Kết quả:
@@ -181,6 +239,8 @@ GET /auth/me
 ─────────────────────────────────────
 passed: 25   failed: 0
 ```
+
+(Bản PowerShell in `OK` / `FAIL` thay cho `✓` / `✗`, còn lại giống hệt.)
 
 Script tự sinh email/username ngẫu nhiên theo timestamp nên **chạy lại bao nhiêu
 lần cũng được**, không dính lỗi trùng. Exit code `0` nếu tất cả pass, `1` nếu có
@@ -229,7 +289,10 @@ docker compose exec postgres psql -U postgres -d auth_db \
 
 | Triệu chứng                                   | Nguyên nhân / cách sửa                                                    |
 | --------------------------------------------- | ------------------------------------------------------------------------- |
-| `JWT_SECRET is not set`                       | Chạy `make setup`, hoặc copy `.env.example` sang `.env` rồi tự sinh secret |
+| `make: The term 'make' is not recognized`     | Windows không có `make` — xem bảng đối chiếu lệnh ở đầu tài liệu           |
+| `running scripts is disabled on this system`  | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`               |
+| `.ps1` báo cần PowerShell 7                   | `winget install Microsoft.PowerShell`, rồi chạy bằng `pwsh` chứ không phải `powershell` |
+| `JWT_SECRET is not set`                       | Chạy `.\scripts\setup.ps1` (hoặc `make setup`), rồi `docker compose up`    |
 | `JWT_SECRET is too short`                     | Secret phải tối thiểu 32 ký tự: `openssl rand -base64 48`                  |
 | `requires go >= 1.25`                         | Cần Go 1.25. Go từ 1.21 tự tải toolchain nếu `go env GOTOOLCHAIN` = `auto` |
 | Script báo `Không kết nối được`               | Server chưa chạy hoặc sai cổng — dùng `BASE_URL=...`                        |

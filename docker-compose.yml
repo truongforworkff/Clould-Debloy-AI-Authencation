@@ -56,7 +56,7 @@ services:
       DB_SSLMODE: ${DB_SSLMODE:-disable}
 
       # No default on purpose: refuse to start rather than ship a known secret.
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env — run "make setup" or "cp .env.example .env" then "openssl rand -base64 48"}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env — run "make setup" (Unix) or "scripts/setup.ps1" (Windows), or copy .env.example to .env and generate one with "openssl rand -base64 48"}
       JWT_ACCESS_EXPIRE: ${JWT_ACCESS_EXPIRE:-15m}
       JWT_REFRESH_EXPIRE: ${JWT_REFRESH_EXPIRE:-168h}
 
