@@ -1,7 +1,8 @@
-# Hướng dẫn chạy service và test
+# Hướng dẫn chạy service
 
-Tài liệu này viết cho Windows / PowerShell. Muốn dùng `make` — kể cả trên
-Windows — xem [mục 8](#8-chạy-bằng-makefile).
+Tài liệu này viết cho Windows / PowerShell. Cách chạy test nằm ở
+[`TESTING.md`](TESTING.md). Muốn dùng `make` — kể cả trên Windows — xem
+[mục 8](#8-chạy-bằng-makefile).
 
 Mọi lệnh đều chạy từ thư mục gốc của repo.
 
@@ -119,122 +120,21 @@ alias của `Invoke-WebRequest` và không hiểu các cờ kiểu `-X`, `-d`.
 
 ## 4. Test
 
-Có ba tầng, dùng cho ba mục đích khác nhau.
+Cách chạy test nằm ở [`TESTING.md`](TESTING.md) — tài liệu đó tự đứng một mình,
+gồm cả cách bật service, ba tầng test, danh sách case đang phủ và các lỗi
+thường gặp.
 
-### Tầng 1 — Go test, không cần bật gì cả
+Lệnh ngắn gọn nhất, không cần bật gì cả:
 
 ```powershell
 go test ./... -count=1
 ```
 
-Chạy khoảng 25 giây, không cần Docker, không cần database, không cần server.
-
-Trên macOS và Linux có thể thêm `-race` để bật race detector. Trên Windows thì
-không, trừ khi bạn đã cài sẵn trình biên dịch C:
-
-```
-go: -race requires cgo; enable cgo by setting CGO_ENABLED=1
-```
-
-Đây không phải lỗi của code. Race detector cần cgo, mà cgo cần gcc — bản cài Go
-mặc định trên Windows không có. Đặt `CGO_ENABLED=1` một mình cũng không đủ, vẫn
-sẽ báo không tìm thấy gcc. Muốn dùng thì cài thêm:
-
-```powershell
-winget install BrechtSanders.WinLibs.POSIX.UCRT
-```
-
-Rồi mở lại PowerShell và chạy:
-
-```powershell
-$env:CGO_ENABLED=1; go test ./... -race -count=1
-```
-
-Không cài cũng không sao — race detector chỉ phát hiện thêm lỗi truy cập dữ liệu
-đồng thời, không phải điều kiện để test chạy. CI trên Linux vẫn chạy `-race` đầy
-đủ.
-
-Bộ test dựng router thật và chạy qua đúng chuỗi handler → service → validate
-DTO → middleware JWT → `pkg/jwt`, chỉ thay tầng database bằng map trong RAM.
-Vì vậy nó bắt được lỗi ở tầng HTTP, ràng buộc dữ liệu và xác thực token, nhưng
-**không** chứng minh được schema migrate đúng hay unique index có chặn trùng
-thật hay không. Phần đó là việc của tầng 2.
-
-Xem chi tiết từng case:
-
-```powershell
-go test ./... -v
-```
-
-Chạy một test cụ thể:
-
-```powershell
-go test ./test/api/ -run TestLogin_Success -v
-```
-
-### Tầng 2 — Smoke test với server thật
-
-Cần service đang chạy theo bước 2.
+Và smoke test với service đang chạy:
 
 ```powershell
 .\scripts\test_api.ps1
 ```
-
-25 case gọi HTTP thật vào server thật, đi qua database thật. Đây là tầng duy
-nhất kiểm chứng được migration, cấu hình và kết nối.
-
-Script tự sinh email và username ngẫu nhiên nên chạy lại bao nhiêu lần cũng
-được. Exit code 0 nếu tất cả pass, 1 nếu có case fail, gắn thẳng vào CI được.
-
-Đổi cổng:
-
-```powershell
-.\scripts\test_api.ps1 -BaseUrl http://localhost:8080
-```
-
-### Tầng 3 — Gọi tay
-
-```powershell
-$body = @{ email='dev@example.com'; username='devuser'; password='Secret123!' } | ConvertTo-Json
-
-Invoke-RestMethod -Method Post -Uri http://localhost:8081/auth/register -ContentType 'application/json' -Body $body
-```
-
-Đăng ký tài khoản.
-
-```powershell
-$login = Invoke-RestMethod -Method Post -Uri http://localhost:8081/auth/login -ContentType 'application/json' -Body (@{ email='dev@example.com'; password='Secret123!' } | ConvertTo-Json)
-
-$login.access_token
-```
-
-Đăng nhập và xem token nhận được.
-
-```powershell
-Invoke-RestMethod -Uri http://localhost:8081/auth/me -Headers @{ Authorization = "Bearer $($login.access_token)" }
-```
-
-Gọi endpoint cần token.
-
-Ràng buộc khi đăng ký, sai một trong các điều này là 400:
-
-- `email` phải đúng định dạng, tối đa 255 ký tự, không được có khoảng trắng thừa ở hai đầu
-- `username` chỉ gồm chữ và số, từ 3 đến 100 ký tự, không dấu gạch ngang
-- `password` từ 8 đến 72 ký tự
-
-Trùng `email` hoặc `username` thì trả 409, không phải 400.
-
-Xem dữ liệu đã vào database:
-
-```powershell
-docker compose exec postgres psql -U postgres -d auth_db -c "SELECT id, email, username, status FROM auth.users;"
-```
-
-### Bộ request sẵn cho IDE
-
-Mở `api/auth.http` trong VS Code (cần extension **REST Client**) hoặc GoLand,
-bấm **Send Request** ở từng block. Request login tự lưu token cho các request
-phía sau dùng lại.
 
 ---
 
