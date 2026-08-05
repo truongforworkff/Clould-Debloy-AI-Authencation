@@ -86,7 +86,7 @@ go test ./... -count=1         # no database needed; add -race on Unix
 
 On Windows there is no `make`; use `go test` directly, `.\scripts\setup.ps1`
 instead of `make setup`, `docker compose up -d --build` instead of `make up`,
-and `.\scripts\test_api.ps1` instead of the shell script (same 55 checks).
+and `.\scripts\test_api.ps1` instead of the shell script (same 61 checks).
 
 `test/api` drives the real router, handlers, service, DTO validation and JWT
 middleware with an in-memory repository standing in for PostgreSQL, so the HTTP

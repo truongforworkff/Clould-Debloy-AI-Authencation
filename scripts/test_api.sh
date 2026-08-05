@@ -368,6 +368,66 @@ check "phiên 1 bị cắt → 401" 401
 request POST /auth/refresh "{\"refresh_token\":\"${SESSION_B}\"}"
 check "phiên 2 bị cắt → 401" 401
 
+echo
+echo "Đồng thời và biên (chạy trên PostgreSQL thật)"
+
+# Xoay vòng refresh token phải là thao tác một-lần-duy-nhất. Bản sửa dựa vào
+# việc Postgres đánh giá WHERE và ghi trong cùng một câu UPDATE, nên chỉ kiểm
+# chứng được ở đây — test Go dùng repo giả trong RAM, chỉ mô phỏng đảm bảo đó.
+request POST /auth/login "$NEW_LOGIN_BODY"
+CONC_REFRESH="$(json_field refresh_token)"
+
+CONC_DIR="$(mktemp -d)"
+
+for i in 1 2 3 4 5 6 7 8; do
+  (
+    code=$(curl -sS -o "$CONC_DIR/$i.body" -w '%{http_code}' \
+      -X POST "${BASE_URL}/auth/refresh" \
+      -H 'Content-Type: application/json' \
+      -d "{\"refresh_token\":\"${CONC_REFRESH}\"}" 2>/dev/null)
+    printf '%s' "$code" > "$CONC_DIR/$i.code"
+  ) &
+done
+wait
+
+CONC_OK=$(grep -l '^200$' "$CONC_DIR"/*.code 2>/dev/null | wc -l | tr -d ' ')
+
+if [ "$CONC_OK" -eq 1 ]; then
+  ok "8 request refresh song song: đúng 1 cái thành công"
+else
+  bad "8 request refresh song song:" "$CONC_OK cái thành công, mong đợi 1 — cùng một token bị tiêu $CONC_OK lần"
+fi
+
+CONC_TOKENS=$(cat "$CONC_DIR"/*.body 2>/dev/null \
+  | grep -o '"refresh_token":"[^"]*"' | sort -u | wc -l | tr -d ' ')
+
+if [ "$CONC_TOKENS" -le 1 ]; then
+  ok "chỉ có tối đa 1 refresh token mới được cấp"
+else
+  bad "có $CONC_TOKENS refresh token khác nhau được cấp từ 1 token" ""
+fi
+
+rm -rf "$CONC_DIR"
+
+request POST /auth/refresh "{\"refresh_token\":\"${CONC_REFRESH}\"}"
+check "token đã tiêu không dùng lại được → 401" 401
+
+# Ràng buộc max=72 đếm ký tự, bcrypt giới hạn 72 byte. Mật khẩu tiếng Việt 72
+# ký tự dài 120 byte nên từng lọt validate rồi vỡ ở tầng băm và trả 500.
+VN_PASS="MậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMậtMật"
+
+request POST /auth/register "{\"email\":\"vn${SUFFIX}@example.com\",\"username\":\"vn${SUFFIX}\",\"password\":\"${VN_PASS}\"}"
+check "mật khẩu 72 ký tự tiếng Việt (120 byte) → 400 chứ không phải 500" 400
+
+# Nhưng mật khẩu có dấu trong giới hạn vẫn phải dùng được bình thường.
+OK_PASS="MậtMậtMậtMậtMậtMậtMậtMậtMậtMật"
+
+request POST /auth/register "{\"email\":\"ok${SUFFIX}@example.com\",\"username\":\"ok${SUFFIX}\",\"password\":\"${OK_PASS}\"}"
+check "mật khẩu có dấu 60 byte vẫn đăng ký được → 201" 201
+
+request POST /auth/login "{\"email\":\"ok${SUFFIX}@example.com\",\"password\":\"${OK_PASS}\"}"
+check "và đăng nhập được → 200" 200
+
 printf '\n%s─────────────────────────────────────%s\n' "$DIM" "$RESET"
 printf 'passed: %s%d%s   failed: %s%d%s\n\n' "$GREEN" "$PASS" "$RESET" "$([ "$FAIL" -gt 0 ] && printf '%s' "$RED")" "$FAIL" "$RESET"
 

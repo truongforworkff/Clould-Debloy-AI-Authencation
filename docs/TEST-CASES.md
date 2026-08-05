@@ -700,6 +700,9 @@ Mong đợi: một `200` và một `401`, ổn định qua nhiều lần chạy.
 
 Nên chạy ít nhất 10 lần, vì lỗi loại này không xuất hiện đều.
 
+Case này cũng đã được tự động hoá ở cuối `scripts/test_api.ps1` — nó bắn 8
+request thay vì 2 và kiểm tra đúng một cái thắng.
+
 Lịch sử: trước khi sửa, 9 trong 10 lần cho ra `200` + `200` — cùng một token bị
 tiêu hai lần, cả hai bên đều nhận token mới còn dùng được, cơ chế phát hiện tái
 sử dụng không nổ. Nguyên nhân là hàm `Refresh` đọc dòng token rồi mới thu hồi ở
@@ -730,6 +733,8 @@ Api POST '/auth/login' @{ email = "ok$stamp@example.com"; password = $ok }
 
 Mong đợi: `201` rồi `200`. Bản sửa không được chặn nhầm mật khẩu tiếng Việt
 bình thường.
+
+Cả hai vế đều đã có trong `scripts/test_api.ps1`.
 
 Lịch sử: trước khi sửa, case này trả **500 `internal server error`**. Ràng buộc
 `max=72` đếm **ký tự**, còn bcrypt giới hạn 72 **byte**; chuỗi 72 ký tự tiếng

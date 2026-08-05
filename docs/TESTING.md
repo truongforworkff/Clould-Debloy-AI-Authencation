@@ -184,7 +184,7 @@ chmod +x scripts/test_api.sh
 ./scripts/test_api.sh
 ```
 
-55 case gọi HTTP thật vào server thật, đi qua database thật.
+61 case gọi HTTP thật vào server thật, đi qua database thật.
 
 Kết quả:
 
@@ -249,8 +249,16 @@ POST /auth/logout-all
   OK [401] phien 1 bi cat -> 401
   OK [401] phien 2 bi cat -> 401
 
+Dong thoi va bien (chay tren PostgreSQL that)
+  OK 8 request refresh song song: dung 1 cai thanh cong
+  OK chi co toi da 1 refresh token moi duoc cap
+  OK [401] token da tieu khong dung lai duoc -> 401
+  OK [400] mat khau 72 ky tu tieng Viet (120 byte) -> 400 chu khong phai 500
+  OK [201] mat khau co dau 60 byte van dang ky duoc -> 201
+  OK [200] va dang nhap duoc -> 200
+
 -------------------------------------
-passed: 55   failed: 0
+passed: 61   failed: 0
 ```
 
 Script tự sinh email và username ngẫu nhiên theo timestamp nên chạy lại bao
@@ -371,8 +379,8 @@ phía sau dùng lại.
 | `pkg/token/opaque_test.go`       | Sinh và băm refresh token: độ dài, ngẫu nhiên, không lộ token   |
 | `pkg/jwt/jwt_test.go`            | Ký và verify token, hết hạn, sai secret, `alg=none`, sai issuer |
 | `internal/config/config_test.go` | Đọc biến môi trường, giá trị mặc định, validate                 |
-| `scripts/test_api.sh`            | Smoke test 25 case với server thật, bản bash                    |
-| `scripts/test_api.ps1`           | Smoke test 25 case với server thật, bản PowerShell              |
+| `scripts/test_api.sh`            | Smoke test 61 case với server thật, bản bash                    |
+| `scripts/test_api.ps1`           | Smoke test 61 case với server thật, bản PowerShell              |
 | `api/auth.http`                  | Bộ request cho VS Code REST Client hoặc GoLand                  |
 | `docs/TEST-CASES.md`             | 62 test case thủ công có mã số, kèm bảng ghi kết quả            |
 
@@ -400,6 +408,12 @@ Map trong RAM đang *mô phỏng* những hành vi đó, tức là đang giả �
 
 **Tầng 2** là tầng duy nhất hiện tại kiểm chứng phần trên, vì nó gọi HTTP thật
 vào server thật đi qua PostgreSQL thật. Đổi lại nó cần service đang chạy.
+
+Có một nhóm case chỉ tầng 2 làm được, nằm ở cuối script: bắn 8 request
+`/auth/refresh` **song song** với cùng một token. Việc chỉ đúng một request
+thắng phụ thuộc vào việc Postgres đánh giá `WHERE revoked = false` và ghi trong
+cùng một câu `UPDATE`. Test Go dùng map trong RAM nên chỉ *mô phỏng* đảm bảo
+đó bằng mutex — không chứng minh được Postgres thật hành xử như vậy.
 
 Hai tầng bù cho nhau, không thay thế nhau. Sửa code xong chạy tầng 1 cho nhanh;
 trước khi push hoặc sau khi đổi model, migration, cấu hình thì chạy thêm tầng 2.

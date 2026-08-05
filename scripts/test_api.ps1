@@ -363,6 +363,59 @@ Test-Status (Invoke-Api POST '/auth/refresh' (@{ refresh_token = $sessionA.refre
 Test-Status (Invoke-Api POST '/auth/refresh' (@{ refresh_token = $sessionB.refresh_token } | ConvertTo-Json -Compress)) 401 'phien 2 bi cat -> 401'
 
 Write-Host ""
+Write-Host "Dong thoi va bien (chay tren PostgreSQL that)"
+
+# Xoay vong refresh token phai la thao tac mot-lan-duy-nhat. Ban sua dua vao
+# viec Postgres danh gia WHERE va ghi trong cung mot cau UPDATE, nen chi kiem
+# chung duoc o day — test Go dung repo gia trong RAM, chi mo phong dam bao do.
+$concSession = (Invoke-Api POST '/auth/login' $newLoginBody).Json
+$concRefresh = $concSession.refresh_token
+
+$concResults = 1..8 | ForEach-Object -Parallel {
+    $body = @{ refresh_token = $using:concRefresh } | ConvertTo-Json -Compress
+    $r = Invoke-WebRequest -Method Post -Uri "$using:BaseUrl/auth/refresh" `
+        -ContentType 'application/json' -Body $body -SkipHttpErrorCheck
+    $issued = ''
+    if ($r.StatusCode -eq 200) {
+        try { $issued = ($r.Content | ConvertFrom-Json).refresh_token } catch { }
+    }
+    [pscustomobject]@{ Code = [int]$r.StatusCode; Token = $issued }
+}
+
+$concOk = @($concResults | Where-Object { $_.Code -eq 200 }).Count
+
+if ($concOk -eq 1) {
+    Write-Ok '8 request refresh song song: dung 1 cai thanh cong'
+}
+else {
+    Write-Bad "8 request refresh song song: $concOk cai thanh cong, mong doi 1 - cung mot token bi tieu $concOk lan"
+}
+
+$concTokens = @($concResults | Where-Object { $_.Token } | Select-Object -ExpandProperty Token -Unique).Count
+
+if ($concTokens -le 1) {
+    Write-Ok 'chi co toi da 1 refresh token moi duoc cap'
+}
+else {
+    Write-Bad "co $concTokens refresh token khac nhau duoc cap tu 1 token"
+}
+
+Test-Status (Invoke-Api POST '/auth/refresh' (@{ refresh_token = $concRefresh } | ConvertTo-Json -Compress)) 401 'token da tieu khong dung lai duoc -> 401'
+
+# Rang buoc max=72 dem ky tu, bcrypt gioi han 72 byte. Mat khau tieng Viet 72
+# ky tu dai 120 byte nen tung lot validate roi vo o tang bam va tra 500.
+$vnPass = 'Mật' * 24
+
+Test-Status (Invoke-Api POST '/auth/register' (@{ email = "vn$suffix@example.com"; username = "vn$suffix"; password = $vnPass } | ConvertTo-Json -Compress)) 400 'mat khau 72 ky tu tieng Viet (120 byte) -> 400 chu khong phai 500'
+
+# Nhung mat khau co dau trong gioi han van phai dung duoc binh thuong.
+$okPass = 'Mật' * 10
+
+Test-Status (Invoke-Api POST '/auth/register' (@{ email = "ok$suffix@example.com"; username = "ok$suffix"; password = $okPass } | ConvertTo-Json -Compress)) 201 'mat khau co dau 60 byte van dang ky duoc -> 201'
+
+Test-Status (Invoke-Api POST '/auth/login' (@{ email = "ok$suffix@example.com"; password = $okPass } | ConvertTo-Json -Compress)) 200 'va dang nhap duoc -> 200'
+
+Write-Host ""
 Write-Host "-------------------------------------" -ForegroundColor DarkGray
 Write-Host "passed: " -NoNewline
 Write-Host $script:Pass -ForegroundColor Green -NoNewline
