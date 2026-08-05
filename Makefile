@@ -2,6 +2,10 @@
 COMPOSE      := docker compose
 COMPOSE_DEV  := docker compose -f docker-compose.yml -f docker-compose.dev.yml
 
+# The race detector needs cgo and a C compiler, which a stock Windows Go
+# install does not have. Override to run without it: make test TESTFLAGS=-count=1
+TESTFLAGS    ?= -race -count=1
+
 .PHONY: help setup up dev down logs ps build test fmt vet tidy clean
 
 help: ## Show this help
@@ -42,8 +46,8 @@ ps: ## Show container status
 build: ## Compile the binary locally
 	go build -o bin/server ./cmd/server
 
-test: ## Run the test suite
-	go test ./... -race -count=1
+test: ## Run the test suite (TESTFLAGS=-count=1 to drop the race detector)
+	go test ./... $(TESTFLAGS)
 
 fmt: ## Format the source
 	gofmt -w .

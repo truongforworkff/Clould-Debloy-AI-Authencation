@@ -69,7 +69,7 @@ curl http://localhost:8081/auth/me -H "Authorization: Bearer $TOKEN"
 ## Testing
 
 ```bash
-go test ./... -race -count=1   # no database needed; `make test` is the shortcut
+go test ./... -count=1         # no database needed; add -race on Unix
 ./scripts/test_api.sh          # smoke test against a running server
 ```
 

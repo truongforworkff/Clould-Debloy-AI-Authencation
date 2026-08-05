@@ -124,10 +124,35 @@ Có ba tầng, dùng cho ba mục đích khác nhau.
 ### Tầng 1 — Go test, không cần bật gì cả
 
 ```powershell
-go test ./... -race -count=1
+go test ./... -count=1
 ```
 
 Chạy khoảng 25 giây, không cần Docker, không cần database, không cần server.
+
+Trên macOS và Linux có thể thêm `-race` để bật race detector. Trên Windows thì
+không, trừ khi bạn đã cài sẵn trình biên dịch C:
+
+```
+go: -race requires cgo; enable cgo by setting CGO_ENABLED=1
+```
+
+Đây không phải lỗi của code. Race detector cần cgo, mà cgo cần gcc — bản cài Go
+mặc định trên Windows không có. Đặt `CGO_ENABLED=1` một mình cũng không đủ, vẫn
+sẽ báo không tìm thấy gcc. Muốn dùng thì cài thêm:
+
+```powershell
+winget install BrechtSanders.WinLibs.POSIX.UCRT
+```
+
+Rồi mở lại PowerShell và chạy:
+
+```powershell
+$env:CGO_ENABLED=1; go test ./... -race -count=1
+```
+
+Không cài cũng không sao — race detector chỉ phát hiện thêm lỗi truy cập dữ liệu
+đồng thời, không phải điều kiện để test chạy. CI trên Linux vẫn chạy `-race` đầy
+đủ.
 
 Bộ test dựng router thật và chạy qua đúng chuỗi handler → service → validate
 DTO → middleware JWT → `pkg/jwt`, chỉ thay tầng database bằng map trong RAM.
@@ -242,6 +267,7 @@ Mã trả về theo từng trường hợp:
 | Báo lỗi                                      | Nguyên nhân và cách xử lý                                                  |
 | -------------------------------------------- | -------------------------------------------------------------------------- |
 | `make: The term 'make' is not recognized`    | Windows không có `make`. Dùng các lệnh trong tài liệu này                    |
+| `-race requires cgo`                         | Bỏ `-race`: chạy `go test ./... -count=1`. Với `make` thì `make test TESTFLAGS=-count=1` |
 | `JWT_SECRET is not set`                      | Chưa chạy `.\scripts\setup.ps1`                                             |
 | `JWT_SECRET is too short`                    | Secret phải từ 32 ký tự trở lên                                             |
 | `running scripts is disabled on this system` | Chạy `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`           |
@@ -302,7 +328,7 @@ In ra toàn bộ target kèm mô tả:
 | `make logs`  | Theo dõi log của app                             | không          |
 | `make ps`    | Xem trạng thái container                         | không          |
 | `make build` | Biên dịch binary ra `bin/server`                 | không          |
-| `make test`  | `go test ./... -race -count=1`                   | không          |
+| `make test`  | `go test ./...` kèm `-race -count=1`             | không          |
 | `make fmt`   | `gofmt -w .`                                     | không          |
 | `make vet`   | `go vet ./...`                                   | không          |
 | `make tidy`  | `go mod tidy`                                    | không          |
@@ -350,5 +376,5 @@ thì `docker compose` mới thấy được daemon.
 | Xem log      | `docker compose logs -f app`   | `make logs`             |
 | Dừng         | `docker compose down`          | `make down`             |
 | Xoá dữ liệu  | `docker compose down -v`       | `make clean`            |
-| Chạy test    | `go test ./... -race -count=1` | `make test`             |
+| Chạy test    | `go test ./... -count=1`       | `make test`             |
 | Smoke test   | `.\scripts\test_api.ps1`       | `./scripts/test_api.sh` |
