@@ -33,6 +33,8 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		case errors.Is(err, service.ErrEmailTaken),
 			errors.Is(err, service.ErrUsernameTaken):
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		case errors.Is(err, service.ErrPasswordTooLong):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		default:
 			internalError(c, "register", err)
 		}
@@ -216,6 +218,9 @@ func sessionError(c *gin.Context, op string, err error) {
 
 	case errors.Is(err, service.ErrAccountNotActive):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+
+	case errors.Is(err, service.ErrPasswordTooLong):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 
 	default:
 		internalError(c, op, err)

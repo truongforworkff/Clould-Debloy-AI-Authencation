@@ -1,12 +1,18 @@
 package api_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"auth-service/pkg/token"
+
+	"github.com/gin-gonic/gin"
 )
 
 // ---------------------------------------------------------------------------
@@ -521,5 +527,169 @@ func TestRefreshTokenIsNotAJWT(t *testing.T) {
 
 	if strings.Count(signedIn.Refresh, ".") == 2 {
 		t.Errorf("refresh token %q looks like a JWT; it must be opaque so it can be revoked", signedIn.Refresh)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Concurrency
+// ---------------------------------------------------------------------------
+
+// doConcurrent fires n identical requests at once and returns the recorders in
+// completion order. It takes no *testing.T into the goroutines on purpose:
+// t.Fatal may only be called from the goroutine running the test.
+func doConcurrent(router *gin.Engine, n int, method, path string, body any) []*httptest.ResponseRecorder {
+
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		panic(err)
+	}
+
+	recorders := make([]*httptest.ResponseRecorder, n)
+
+	var start sync.WaitGroup
+	var done sync.WaitGroup
+
+	start.Add(1)
+
+	for i := range recorders {
+
+		done.Add(1)
+
+		go func(slot int) {
+			defer done.Done()
+
+			req := httptest.NewRequest(method, path, bytes.NewReader(encoded))
+			req.Header.Set("Content-Type", "application/json")
+
+			rec := httptest.NewRecorder()
+
+			// Line everyone up before releasing them, so the requests really
+			// do overlap instead of trickling in one after another.
+			start.Wait()
+
+			router.ServeHTTP(rec, req)
+
+			recorders[slot] = rec
+		}(i)
+	}
+
+	start.Done()
+	done.Wait()
+
+	return recorders
+}
+
+// TestRefresh_ConcurrentUseOfSameToken is the regression test for the race
+// found by manual test case TC-HARD-01.
+//
+// A refresh token is a one-shot credential: exactly one of N simultaneous
+// attempts to spend it may succeed. Reading the row and then revoking it in a
+// separate statement does not give that guarantee — every caller sees
+// revoked = false before any of them writes, so they all proceed and the same
+// token is spent many times. Measured on the real service, 9 runs out of 10
+// handed out two usable tokens for one refresh token.
+//
+// That defeats the entire point of rotation: a stolen token used alongside the
+// real one is supposed to collide and give the theft away.
+func TestRefresh_ConcurrentUseOfSameToken(t *testing.T) {
+
+	const attempts = 8
+
+	router, _, refreshRepo, _ := newTestServer(t)
+
+	signedIn := registerAndLogin(t, router, "concurrent@example.com", "concurrent")
+
+	// Force every request to read the row before any of them writes.
+	refreshRepo.syncReads(attempts)
+
+	recorders := doConcurrent(router, attempts, http.MethodPost, "/auth/refresh", map[string]string{
+		"refresh_token": signedIn.Refresh,
+	})
+
+	granted := 0
+	issued := map[string]bool{}
+
+	for _, rec := range recorders {
+
+		if rec.Code != http.StatusOK {
+			continue
+		}
+
+		granted++
+
+		var body map[string]any
+
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("200 response is not JSON: %v", err)
+		}
+
+		if refresh, _ := body["refresh_token"].(string); refresh != "" {
+			issued[refresh] = true
+		}
+	}
+
+	if granted != 1 {
+		t.Errorf("%d of %d concurrent refreshes succeeded, want exactly 1 — "+
+			"the same refresh token was spent %d times", granted, attempts, granted)
+	}
+
+	if len(issued) > 1 {
+		t.Errorf("%d different refresh tokens were handed out for one spent token", len(issued))
+	}
+
+	// Whatever the outcome, the token that was presented must be dead and at
+	// most one session may remain.
+	if !refreshRepo.isRevoked(token.Hash(signedIn.Refresh)) {
+		t.Error("the presented refresh token is still usable after being spent")
+	}
+
+	if active := refreshRepo.activeCount(); active > 1 {
+		t.Errorf("active sessions = %d, want at most 1", active)
+	}
+}
+
+// TestRefresh_ConcurrentDoesNotDoubleIssue checks the narrower property on its
+// own, because it is the one an attacker exploits: two callers must never both
+// walk away with a working session from a single token.
+func TestRefresh_ConcurrentDoesNotDoubleIssue(t *testing.T) {
+
+	router, _, refreshRepo, _ := newTestServer(t)
+
+	signedIn := registerAndLogin(t, router, "doubleissue@example.com", "doubleissue")
+
+	refreshRepo.syncReads(2)
+
+	recorders := doConcurrent(router, 2, http.MethodPost, "/auth/refresh", map[string]string{
+		"refresh_token": signedIn.Refresh,
+	})
+
+	working := 0
+
+	for _, rec := range recorders {
+
+		if rec.Code != http.StatusOK {
+			continue
+		}
+
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+
+		refresh, _ := body["refresh_token"].(string)
+		if refresh == "" {
+			continue
+		}
+
+		// A token is only real if it can actually be spent.
+		check := do(t, router, http.MethodPost, "/auth/refresh", map[string]string{
+			"refresh_token": refresh,
+		}, nil)
+
+		if check.Code == http.StatusOK {
+			working++
+		}
+	}
+
+	if working > 1 {
+		t.Errorf("%d usable sessions came out of one refresh token, want at most 1", working)
 	}
 }

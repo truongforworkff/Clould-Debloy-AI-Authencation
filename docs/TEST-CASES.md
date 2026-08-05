@@ -676,10 +676,14 @@ Mong đợi: `401`.
 
 ## Nhóm 9 — Trường hợp khó
 
-Nhóm này là các tình huống khó dựng, dễ bị bỏ sót khi test tay. **Hai case đầu
-hiện đang FAIL** — đã xác nhận trên môi trường thật.
+Nhóm này là các tình huống khó dựng, dễ bị bỏ sót khi test tay.
 
-### TC-HARD-01 · Hai request refresh cùng lúc · 🔴 Cao — ĐANG FAIL
+Hai case đầu từng FAIL và **đã được sửa**. Chúng được giữ lại vì đây chính là
+loại lỗi dễ quay lại: cả hai đều lọt qua bộ test tự động ban đầu, và giờ đã có
+test hồi quy đi kèm (`TestRefresh_ConcurrentUseOfSameToken`,
+`TestRegister_MultiBytePasswordIsRejectedCleanly`).
+
+### TC-HARD-01 · Hai request refresh cùng lúc · 🔴 Cao
 
 ```powershell
 $s = (Api POST '/auth/login' @{ email = $email; password = $newPass }).Json
@@ -692,43 +696,44 @@ $rt = $s.refresh_token
 }
 ```
 
-Mong đợi: một `200` và một `401`.
+Mong đợi: một `200` và một `401`, ổn định qua nhiều lần chạy.
 
-Thực tế đo được trên 10 lần chạy:
+Nên chạy ít nhất 10 lần, vì lỗi loại này không xuất hiện đều.
 
-| Kết quả | Số lần | Nghĩa là |
-| ------- | ------ | -------- |
-| `200` + `200` | 9 | Cùng một token bị tiêu hai lần, cả hai bên đều nhận token mới còn dùng được. Cơ chế phát hiện tái sử dụng **không nổ** |
-| `200` + `401` | 1 | Đúng như mong đợi |
+Lịch sử: trước khi sửa, 9 trong 10 lần cho ra `200` + `200` — cùng một token bị
+tiêu hai lần, cả hai bên đều nhận token mới còn dùng được, cơ chế phát hiện tái
+sử dụng không nổ. Nguyên nhân là hàm `Refresh` đọc dòng token rồi mới thu hồi ở
+một câu lệnh khác, nên hai request cùng thấy `revoked = false` và cùng đi tiếp.
 
-Kết quả đổi thất thường giữa các lần chạy — dấu hiệu kinh điển của race
-condition. Nguyên nhân: hàm `Refresh` đọc dòng token rồi mới thu hồi, giữa hai
-bước không có transaction hay khoá, nên hai request cùng thấy `revoked = false`
-và cùng đi tiếp.
+Đã sửa bằng cách gộp kiểm tra và ghi vào một câu lệnh:
+`UPDATE ... WHERE id = ? AND revoked = false`, rồi xét số dòng bị ảnh hưởng —
+Postgres đảm bảo chỉ một request thấy được dòng đó. Đo lại sau khi sửa: 10/10
+lần đúng một `200` và một `401`.
 
-Hậu quả kép. Token bị đánh cắp dùng song song với token thật thì **không bị phát
-hiện** — đúng thứ mà cơ chế xoay vòng sinh ra để chống. Còn client mạng chập
-chờn gửi trùng request thì có lúc rơi vào nhánh còn lại và **bị đăng xuất khỏi
-mọi thiết bị**.
-
-Cách sửa: đổi lệnh thu hồi thành `UPDATE ... WHERE id = ? AND revoked = false`
-rồi kiểm tra số dòng bị ảnh hưởng — bên nào update được 1 dòng mới là bên thắng.
-Chính lệnh update trở thành cổng chặn nguyên tử.
-
-### TC-HARD-02 · Mật khẩu tiếng Việt 72 ký tự · 🟡 TB — ĐANG FAIL
+### TC-HARD-02 · Mật khẩu tiếng Việt 72 ký tự · 🟡 TB
 
 ```powershell
 $pw = 'Mật' * 24
 Api POST '/auth/register' @{ email = "uni$stamp@example.com"; username = "uni$stamp"; password = $pw }
 ```
 
-Mong đợi: `400` với thông báo rõ ràng.
+Mong đợi: `400`, `error = "password must be at most 72 bytes; accented and
+non-Latin characters take more than one byte each"`.
 
-Thực tế: **500 `internal server error`**.
+Kiểm tra thêm — mật khẩu có dấu nhưng vừa giới hạn vẫn phải dùng được:
 
-Ràng buộc `max=72` đếm **ký tự**, còn bcrypt giới hạn 72 **byte**. Chuỗi 72 ký
-tự tiếng Việt dài 120 byte nên lọt validate rồi vỡ ở tầng mã hoá. Log server ghi
-`bcrypt: password length exceeds 72 bytes`.
+```powershell
+$ok = 'Mật' * 10
+Api POST '/auth/register' @{ email = "ok$stamp@example.com"; username = "ok$stamp"; password = $ok }
+Api POST '/auth/login' @{ email = "ok$stamp@example.com"; password = $ok }
+```
+
+Mong đợi: `201` rồi `200`. Bản sửa không được chặn nhầm mật khẩu tiếng Việt
+bình thường.
+
+Lịch sử: trước khi sửa, case này trả **500 `internal server error`**. Ràng buộc
+`max=72` đếm **ký tự**, còn bcrypt giới hạn 72 **byte**; chuỗi 72 ký tự tiếng
+Việt dài 120 byte nên lọt validate rồi vỡ ở tầng mã hoá.
 
 ### TC-HARD-03 · Tám người đăng ký cùng email cùng lúc · 🔴 Cao
 
@@ -913,8 +918,8 @@ Mong đợi: tất cả là `404` hoặc `405`, không có `500` và không có 
 | TC-PRO-04 | Cắt khoảng trắng | ⚪ | đã cắt | | |
 | TC-PRO-05 | Không đổi được email | 🔴 | giữ nguyên | | |
 | TC-PRO-06 | Không có token | 🔴 | 401 | | |
-| TC-HARD-01 | Refresh song song | 🔴 | 200 + 401 | **200 + 200** (9/10 lần) | **FAIL** |
-| TC-HARD-02 | Mật khẩu tiếng Việt | 🟡 | 400 | **500** | **FAIL** |
+| TC-HARD-01 | Refresh song song | 🔴 | 200 + 401 | | |
+| TC-HARD-02 | Mật khẩu tiếng Việt | 🟡 | 400 | | |
 | TC-HARD-03 | Đăng ký song song | 🔴 | 201 + 409×7 | | |
 | TC-HARD-04 | Khoá giữa phiên | 🔴 | 403 | | |
 | TC-HARD-05 | Access token sau logout | ⚪ | 200 (đúng thiết kế) | | |

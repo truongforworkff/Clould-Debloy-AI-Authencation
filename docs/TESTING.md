@@ -423,6 +423,10 @@ chạy **đồng thời**. Smoke test chạy tuần tự nên không dựng đư
 - 11 case validate trả 400: body rỗng, JSON hỏng, thiếu từng field, email sai
   định dạng, username dưới 3 ký tự hoặc có ký tự không phải chữ và số hoặc quá
   100 ký tự, password dưới 8 ký tự hoặc quá 72 ký tự
+- **Mật khẩu quá 72 byte trả 400, không phải 500**: ràng buộc `max=72` đếm ký
+  tự còn bcrypt giới hạn byte, nên mật khẩu tiếng Việt 72 ký tự (120 byte) từng
+  lọt validate rồi vỡ ở tầng băm. Mật khẩu có dấu trong giới hạn vẫn dùng được
+  bình thường
 - Database chết trả 500 `internal server error`, không lộ lỗi driver ra client
 
 ### `POST /auth/login`
@@ -456,6 +460,10 @@ chạy **đồng thời**. Smoke test chạy tuần tự nên không dựng đư
 ### `POST /auth/refresh`
 
 - Đổi token thành công trả 200 kèm cặp token mới
+- **Nhiều request đồng thời với cùng một token**: đúng một cái được 200, phần
+  còn lại 401, và chỉ còn tối đa một phiên sống. Test ép mọi request đọc dòng
+  token trước khi có request nào ghi, nên bắt lỗi một cách tất định chứ không
+  phụ thuộc lịch trình goroutine
 - Refresh token được xoay vòng: token cũ bị thu hồi ngay, dùng lại trả 401
 - **Phát hiện tái sử dụng**: dùng lại token đã tiêu thì *mọi* phiên của tài
   khoản bị thu hồi, kể cả phiên trên thiết bị khác chưa từng bị đụng tới

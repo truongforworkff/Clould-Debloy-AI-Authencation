@@ -17,7 +17,12 @@ type RefreshTokenRepository interface {
 	// apart from "replayed token", which are different incidents.
 	GetByHash(hash string) (*model.RefreshToken, error)
 
-	Revoke(id uuid.UUID) error
+	// Revoke marks one token as spent and reports whether this caller is the
+	// one that did it. The check and the write are a single statement on
+	// purpose: a read followed by a separate update lets two concurrent
+	// callers both see an unspent token and both proceed, which would let the
+	// same refresh token be traded in twice.
+	Revoke(id uuid.UUID) (bool, error)
 
 	// RevokeAllForUser cuts every session of one user, used on password change
 	// and when a replayed token suggests the user's tokens have leaked.
@@ -55,12 +60,20 @@ func (r *refreshTokenRepository) GetByHash(hash string) (*model.RefreshToken, er
 	return &token, nil
 }
 
-func (r *refreshTokenRepository) Revoke(id uuid.UUID) error {
-	return r.db.
+func (r *refreshTokenRepository) Revoke(id uuid.UUID) (bool, error) {
+
+	result := r.db.
 		Model(&model.RefreshToken{}).
-		Where("id = ?", id).
-		Update("revoked", true).
-		Error
+		Where("id = ? AND revoked = ?", id, false).
+		Update("revoked", true)
+
+	if result.Error != nil {
+		return false, result.Error
+	}
+
+	// Postgres applies the WHERE and the UPDATE atomically, so exactly one
+	// caller can ever see a row here.
+	return result.RowsAffected == 1, nil
 }
 
 func (r *refreshTokenRepository) RevokeAllForUser(userID uuid.UUID) (int64, error) {

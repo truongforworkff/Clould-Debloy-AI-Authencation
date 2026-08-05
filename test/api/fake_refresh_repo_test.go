@@ -18,6 +18,12 @@ type fakeRefreshRepo struct {
 	tokens map[uuid.UUID]*model.RefreshToken
 
 	failWith error
+
+	// barrier holds callers inside GetByHash until readersWanted of them have
+	// arrived. See syncReads.
+	barrier       chan struct{}
+	readersWanted int
+	readersSeen   int
 }
 
 func newFakeRefreshRepo() *fakeRefreshRepo {
@@ -50,36 +56,107 @@ func (r *fakeRefreshRepo) Create(rt *model.RefreshToken) error {
 func (r *fakeRefreshRepo) GetByHash(hash string) (*model.RefreshToken, error) {
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	if r.failWith != nil {
-		return nil, r.failWith
+		err := r.failWith
+		r.mu.Unlock()
+		return nil, err
 	}
+
+	var found *model.RefreshToken
 
 	for _, rt := range r.tokens {
 		if rt.TokenHash == hash {
-			found := *rt
-			return &found, nil
+			copied := *rt
+			found = &copied
+			break
 		}
 	}
 
-	return nil, gorm.ErrRecordNotFound
+	gate := r.arriveAtBarrierLocked()
+
+	r.mu.Unlock()
+
+	waitForBarrier(gate)
+
+	if found == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	return found, nil
 }
 
-func (r *fakeRefreshRepo) Revoke(id uuid.UUID) error {
+// arriveAtBarrierLocked records that one reader has read the row and returns
+// the channel it must wait on, or nil when no barrier is armed. The caller
+// must hold r.mu and must release it before waiting.
+func (r *fakeRefreshRepo) arriveAtBarrierLocked() chan struct{} {
+
+	gate := r.barrier
+
+	if gate == nil {
+		return nil
+	}
+
+	r.readersSeen++
+
+	if r.readersSeen >= r.readersWanted {
+		close(gate)
+		r.barrier = nil
+	}
+
+	return gate
+}
+
+func waitForBarrier(gate chan struct{}) {
+
+	if gate == nil {
+		return
+	}
+
+	// The timeout keeps a wrong expectation from hanging the whole test run.
+	select {
+	case <-gate:
+	case <-time.After(5 * time.Second):
+	}
+}
+
+// syncReads makes the next n GetByHash calls wait for one another before any
+// of them returns.
+//
+// It turns a timing-dependent race into a deterministic test. The flaw being
+// checked needs every caller to read the row before any caller writes to it;
+// without this, whether that interleaving happens is up to the scheduler, and
+// a test that only fails sometimes is worse than no test at all.
+func (r *fakeRefreshRepo) syncReads(n int) {
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.barrier = make(chan struct{})
+	r.readersWanted = n
+	r.readersSeen = 0
+}
+
+func (r *fakeRefreshRepo) Revoke(id uuid.UUID) (bool, error) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if r.failWith != nil {
-		return r.failWith
+		return false, r.failWith
 	}
 
-	if rt, ok := r.tokens[id]; ok {
-		rt.Revoked = true
+	rt, ok := r.tokens[id]
+
+	if !ok || rt.Revoked {
+		return false, nil
 	}
 
-	return nil
+	rt.Revoked = true
+
+	// Holding the mutex across the check and the write is what makes this the
+	// equivalent of the single conditional UPDATE the real repository issues.
+	return true, nil
 }
 
 func (r *fakeRefreshRepo) RevokeAllForUser(userID uuid.UUID) (int64, error) {

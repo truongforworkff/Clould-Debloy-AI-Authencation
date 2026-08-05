@@ -35,7 +35,16 @@ var (
 
 	ErrWrongPassword = errors.New("current password is incorrect")
 	ErrUserNotFound  = errors.New("user no longer exists")
+
+	// ErrPasswordTooLong exists because the DTO cannot express this rule.
+	// binding:"max=72" counts characters, while bcrypt refuses anything over
+	// 72 *bytes* — so a 72-character accented password is 120 bytes, passes
+	// validation, and then fails inside the hash function.
+	ErrPasswordTooLong = errors.New("password must be at most 72 bytes; accented and non-Latin characters take more than one byte each")
 )
+
+// maxPasswordBytes is bcrypt's hard ceiling, not a policy choice.
+const maxPasswordBytes = 72
 
 const statusActive = "active"
 
@@ -80,6 +89,10 @@ func (s *authService) Register(req dto.RegisterRequest) (*model.User, error) {
 
 	if err := s.assertUsernameFree(username); err != nil {
 		return nil, err
+	}
+
+	if len(req.Password) > maxPasswordBytes {
+		return nil, ErrPasswordTooLong
 	}
 
 	hash, err := bcrypt.GenerateFromPassword(
@@ -190,8 +203,23 @@ func (s *authService) Refresh(req dto.RefreshRequest) (*dto.LoginResponse, error
 		return nil, ErrAccountNotActive
 	}
 
-	if err := s.refreshRepo.Revoke(stored.ID); err != nil {
+	// Spending the token is a conditional update, so of several requests
+	// arriving together exactly one can win. Doing the check in Go and the
+	// write afterwards would let them all pass, and the same token would buy
+	// several sessions — the very thing rotation is supposed to prevent.
+	won, err := s.refreshRepo.Revoke(stored.ID)
+	if err != nil {
 		return nil, err
+	}
+
+	if !won {
+		// Another request spent this token between our read and our write.
+		// Unlike the branch above, this is not treated as a breach: the two
+		// uses overlapped rather than being separated in time, which is what a
+		// client retrying over a flaky connection looks like. The loser is
+		// simply refused, and the winner's session stands. Revoking everything
+		// here would sign users out for double-submitting a request.
+		return nil, ErrInvalidSession
 	}
 
 	return s.issueSession(user)
@@ -219,7 +247,11 @@ func (s *authService) Logout(userID string, req dto.LogoutRequest) error {
 		return nil
 	}
 
-	return s.refreshRepo.Revoke(stored.ID)
+	// The boolean is ignored: losing the race means someone else already ended
+	// this session, which is the outcome the caller asked for.
+	_, err = s.refreshRepo.Revoke(stored.ID)
+
+	return err
 }
 
 // LogoutAll ends every session of the caller, for "sign out everywhere".
@@ -290,6 +322,10 @@ func (s *authService) ChangePassword(userID string, req dto.ChangePasswordReques
 		[]byte(req.CurrentPassword),
 	); err != nil {
 		return ErrWrongPassword
+	}
+
+	if len(req.NewPassword) > maxPasswordBytes {
+		return ErrPasswordTooLong
 	}
 
 	hash, err := bcrypt.GenerateFromPassword(

@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -411,4 +412,145 @@ func TestLoginRecordsLastLoginAt(t *testing.T) {
 	if latest.LastLoginAt.Before(first) {
 		t.Error("last_login_at went backwards on the second sign-in")
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Độ dài mật khẩu tính theo byte
+// ---------------------------------------------------------------------------
+
+// multiByteWord is 3 characters and 6 bytes: Vietnamese, Chinese, emoji and
+// most non-Latin scripts all behave this way.
+const multiByteWord = "Mật"
+
+// TestRegister_MultiBytePasswordIsRejectedCleanly is the regression test for
+// the bug found by manual test case TC-HARD-02.
+//
+// The binding tag max=72 counts runes; bcrypt's ceiling is 72 *bytes*. A
+// 72-character Vietnamese password is 120 bytes, so it sails through
+// validation and then fails inside the hash function, which the handler can
+// only report as 500. A user who picks an accented password gets told the
+// server is broken instead of being told their password is too long — and
+// every attempt writes a scary line into the error log.
+func TestRegister_MultiBytePasswordIsRejectedCleanly(t *testing.T) {
+
+	router, repo, _, _ := newTestServer(t)
+
+	password := strings.Repeat(multiByteWord, 24) // 72 ký tự, 120 byte
+
+	if len([]rune(password)) != 72 {
+		t.Fatalf("test data is wrong: %d runes, want 72", len([]rune(password)))
+	}
+
+	if len(password) <= 72 {
+		t.Fatalf("test data is wrong: %d bytes, want more than 72", len(password))
+	}
+
+	rec := do(t, router, http.MethodPost, "/auth/register", map[string]string{
+		"email":    "multibyte@example.com",
+		"username": "multibyte",
+		"password": password,
+	}, nil)
+
+	if rec.Code == http.StatusInternalServerError {
+		t.Fatalf("status = 500 — a password that is too long for bcrypt must be "+
+			"rejected as a client error, not reported as a server fault (body: %s)",
+			rec.Body.String())
+	}
+
+	assertStatus(t, rec, http.StatusBadRequest)
+
+	if repo.count() != 0 {
+		t.Errorf("stored users = %d, want 0", repo.count())
+	}
+}
+
+// TestRegister_MultiBytePasswordWithinLimit checks the fix does not go too far
+// the other way: accented passwords must still be allowed while they fit.
+func TestRegister_MultiBytePasswordWithinLimit(t *testing.T) {
+
+	router, _, _, _ := newTestServer(t)
+
+	password := strings.Repeat(multiByteWord, 10) // 30 ký tự, 60 byte
+
+	if len(password) > 72 {
+		t.Fatalf("test data is wrong: %d bytes, want 72 or fewer", len(password))
+	}
+
+	rec := do(t, router, http.MethodPost, "/auth/register", map[string]string{
+		"email":    "accented@example.com",
+		"username": "accented",
+		"password": password,
+	}, nil)
+
+	assertStatus(t, rec, http.StatusCreated)
+
+	// And it has to work for signing in afterwards.
+	rec = do(t, router, http.MethodPost, "/auth/login", map[string]string{
+		"email":    "accented@example.com",
+		"password": password,
+	}, nil)
+
+	assertStatus(t, rec, http.StatusOK)
+}
+
+// TestRegister_PasswordAtExactByteLimit pins the boundary itself.
+func TestRegister_PasswordAtExactByteLimit(t *testing.T) {
+
+	router, _, _, _ := newTestServer(t)
+
+	cases := []struct {
+		name     string
+		password string
+		want     int
+	}{
+		{"72 bytes", strings.Repeat("a", 72), http.StatusCreated},
+		{"73 bytes", strings.Repeat("a", 73), http.StatusBadRequest},
+		// 14 × "Mật" is 70 bytes, plus 2 ASCII = exactly 72. Slicing bytes
+		// instead would cut a character in half, and encoding/json replaces
+		// broken UTF-8 with U+FFFD, quietly making the payload longer.
+		{"72 bytes, mixed script", strings.Repeat(multiByteWord, 14) + "ab", http.StatusCreated},
+	}
+
+	for i, tc := range cases {
+
+		t.Run(tc.name, func(t *testing.T) {
+
+			rec := do(t, router, http.MethodPost, "/auth/register", map[string]string{
+				"email":    fmt.Sprintf("limit%d@example.com", i),
+				"username": fmt.Sprintf("limit%d", i),
+				"password": tc.password,
+			}, nil)
+
+			if rec.Code == http.StatusInternalServerError {
+				t.Fatalf("status = 500 for a %d-byte password (body: %s)",
+					len(tc.password), rec.Body.String())
+			}
+
+			assertStatus(t, rec, tc.want)
+		})
+	}
+}
+
+// TestChangePassword_MultiBytePassword covers the same trap on the other
+// endpoint that hashes a password.
+func TestChangePassword_MultiBytePassword(t *testing.T) {
+
+	router, _, _, _ := newTestServer(t)
+
+	signedIn := registerAndLogin(t, router, "changemb@example.com", "changemb")
+
+	rec := do(t, router, http.MethodPost, "/auth/change-password", map[string]string{
+		"current_password": validPassword,
+		"new_password":     strings.Repeat(multiByteWord, 24),
+	}, signedIn.bearer())
+
+	if rec.Code == http.StatusInternalServerError {
+		t.Fatalf("status = 500 — an over-long new password must be a client error "+
+			"(body: %s)", rec.Body.String())
+	}
+
+	assertStatus(t, rec, http.StatusBadRequest)
+
+	// The old password must still work: a rejected change must change nothing.
+	loginAs(t, router, "changemb@example.com", validPassword)
 }
