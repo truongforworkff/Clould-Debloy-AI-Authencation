@@ -1,7 +1,7 @@
 # Hướng dẫn chạy service và test
 
-Tài liệu này viết cho Windows / PowerShell. Lệnh cho macOS và Linux nằm ở
-[phần cuối](#phụ-lục--lệnh-tương-đương-trên-macos--linux).
+Tài liệu này viết cho Windows / PowerShell. Muốn dùng `make` — kể cả trên
+Windows — xem [mục 8](#8-chạy-bằng-makefile).
 
 Mọi lệnh đều chạy từ thư mục gốc của repo.
 
@@ -277,16 +277,78 @@ lỗi lộ ra ngay lúc boot chứ không đợi đến request đầu tiên.
 
 ---
 
-## Phụ lục — Lệnh tương đương trên macOS / Linux
+## 8. Chạy bằng Makefile
 
-| Việc            | Windows                        | macOS / Linux           |
-| --------------- | ------------------------------ | ----------------------- |
-| Tạo `.env`      | `.\scripts\setup.ps1`          | `make setup`            |
-| Chạy service    | `docker compose up -d --build` | `make up`               |
-| Xem log         | `docker compose logs -f app`   | `make logs`             |
-| Dừng            | `docker compose down`          | `make down`             |
-| Chạy test       | `go test ./... -race -count=1` | `make test`             |
-| Smoke test      | `.\scripts\test_api.ps1`       | `./scripts/test_api.sh` |
+`make` chỉ là lối tắt, hoàn toàn không bắt buộc — mọi target đều là một lệnh
+`docker compose` hoặc `go` gõ thẳng được. Nhưng nếu bạn muốn dùng `make`, phần
+này nói cách cài trên Windows và những target nào chạy được.
 
-`make` chỉ là lối tắt, không bắt buộc. Mọi lệnh `make` đều có thể gõ trực tiếp,
-xem `Makefile` để biết nó gọi gì.
+### Danh sách target
+
+```
+make help
+```
+
+In ra toàn bộ target kèm mô tả:
+
+| Target       | Việc nó làm                                      | Cần Unix tools |
+| ------------ | ------------------------------------------------ | -------------- |
+| `make help`  | In danh sách target                              | có             |
+| `make setup` | Tạo `.env` kèm `JWT_SECRET` ngẫu nhiên           | có             |
+| `make up`    | Build image và chạy postgres + app               | không          |
+| `make dev`   | Chạy kèm hot reload bằng `air`                   | không          |
+| `make down`  | Dừng toàn bộ                                     | không          |
+| `make clean` | Dừng và xoá luôn volume dữ liệu                  | không          |
+| `make logs`  | Theo dõi log của app                             | không          |
+| `make ps`    | Xem trạng thái container                         | không          |
+| `make build` | Biên dịch binary ra `bin/server`                 | không          |
+| `make test`  | `go test ./... -race -count=1`                   | không          |
+| `make fmt`   | `gofmt -w .`                                     | không          |
+| `make vet`   | `go vet ./...`                                   | không          |
+| `make tidy`  | `go mod tidy`                                    | không          |
+
+Cột cuối là điểm cần lưu ý trên Windows. `help` dùng `grep` và `awk`, `setup`
+dùng `cp`, `openssl` và `sed` — đây là công cụ Unix, Windows không có sẵn. Các
+target còn lại chỉ gọi `docker` hoặc `go` nên chạy được ngay sau khi cài `make`.
+
+### Cài make trên Windows
+
+```powershell
+winget install GnuWin32.Make
+```
+
+Sau khi cài, mở lại cửa sổ PowerShell để `PATH` được nạp lại.
+
+Với cách này, `make up`, `make test`, `make logs`, `make build` chạy tốt, nhưng
+`make help` và `make setup` sẽ lỗi vì thiếu công cụ Unix. Dùng
+`.\scripts\setup.ps1` thay cho `make setup` là xong.
+
+### Cách để mọi target đều chạy
+
+Chạy `make` từ **Git Bash** thay vì PowerShell. Git for Windows có sẵn `grep`,
+`awk`, `sed`, `cp` và `openssl`, nên `make setup` và `make help` hoạt động bình
+thường.
+
+```bash
+cd /c/Users/ban/duong-dan/Clould-Debloy-AI-Authencation
+make setup
+make up
+make test
+```
+
+Mở Git Bash bằng cách chuột phải vào thư mục repo rồi chọn **Git Bash Here**.
+
+WSL cũng chạy được toàn bộ, nhưng cần bật WSL integration trong Docker Desktop
+thì `docker compose` mới thấy được daemon.
+
+### Bảng đối chiếu
+
+| Việc         | Windows / PowerShell           | make                    |
+| ------------ | ------------------------------ | ----------------------- |
+| Tạo `.env`   | `.\scripts\setup.ps1`          | `make setup`            |
+| Chạy service | `docker compose up -d --build` | `make up`               |
+| Xem log      | `docker compose logs -f app`   | `make logs`             |
+| Dừng         | `docker compose down`          | `make down`             |
+| Xoá dữ liệu  | `docker compose down -v`       | `make clean`            |
+| Chạy test    | `go test ./... -race -count=1` | `make test`             |
+| Smoke test   | `.\scripts\test_api.ps1`       | `./scripts/test_api.sh` |

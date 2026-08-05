@@ -9,11 +9,17 @@ help: ## Show this help
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
 
 setup: ## Create .env from the template and generate a JWT secret
-	@test -f .env && echo ".env already exists, leaving it alone" && exit 0 || true
-	@cp .env.example .env
-	@secret=$$(openssl rand -base64 48 | tr -d '\n'); \
-		sed -i.bak "s|^JWT_SECRET=.*|JWT_SECRET=$$secret|" .env && rm -f .env.bak
-	@echo ".env created with a fresh JWT_SECRET"
+	@# One shell block on purpose: make runs every recipe line in its own
+	@# shell, so an "exit 0" guard on its own line would not stop the lines
+	@# below it from clobbering an existing .env.
+	@if [ -f .env ]; then \
+		echo ".env already exists, leaving it alone"; \
+	else \
+		cp .env.example .env; \
+		secret=$$(openssl rand -base64 48 | tr -d '\n'); \
+		sed -i.bak "s|^JWT_SECRET=.*|JWT_SECRET=$$secret|" .env && rm -f .env.bak; \
+		echo ".env created with a fresh JWT_SECRET"; \
+	fi
 
 up: ## Start the stack in the background (production image)
 	$(COMPOSE) up -d --build
