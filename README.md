@@ -84,7 +84,9 @@ checks the same flow end to end against a live server, which is what catches
 migration and configuration problems. `api/auth.http` holds the same requests
 for VS Code REST Client / GoLand.
 
-`docs/TESTING.md` documents both, including troubleshooting.
+`docs/HUONG-DAN.md` (Vietnamese) walks through running the service and the
+tests on Windows, with troubleshooting. `docs/TESTING.md` documents what the
+tests cover and, just as importantly, what they do not.
 
 ## Configuration
 
