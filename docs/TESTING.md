@@ -374,6 +374,7 @@ phía sau dùng lại.
 | `scripts/test_api.sh`            | Smoke test 25 case với server thật, bản bash                    |
 | `scripts/test_api.ps1`           | Smoke test 25 case với server thật, bản PowerShell              |
 | `api/auth.http`                  | Bộ request cho VS Code REST Client hoặc GoLand                  |
+| `docs/TEST-CASES.md`             | 62 test case thủ công có mã số, kèm bảng ghi kết quả            |
 
 ---
 

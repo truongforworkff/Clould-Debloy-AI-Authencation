@@ -98,7 +98,9 @@ for VS Code REST Client / GoLand.
 `docs/TESTING.md` (Vietnamese) is the self-contained testing guide: starting
 the service with Docker, all three layers, the per-endpoint case list,
 troubleshooting, and what the tests deliberately do not cover.
-`docs/HUONG-DAN.md` covers running the service on Windows.
+`docs/TEST-CASES.md` holds 62 numbered manual test cases with a results table,
+for a tester who does not read Go. `docs/HUONG-DAN.md` covers running the
+service on Windows.
 
 ## Configuration
 
