@@ -1,23 +1,72 @@
-services:
-  app:
-    env_file:
-      - .env
-  postgres:
-    image: postgres:17
-    container_name: auth-postgres
+name: auth-service
 
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: auth-postgres
     restart: unless-stopped
 
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: auth_db
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_NAME:-auth_db}
 
     ports:
-      - "5432:5432"
+      - "${DB_PORT:-5432}:5432"
 
     volumes:
       - postgres_data:/var/lib/postgresql/data
+
+    # The app must not start before the database can accept connections.
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-auth_db}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: auth-app
+    restart: unless-stopped
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    # Values come from the host .env (compose reads it automatically) with
+    # working defaults. DB_HOST is pinned to the service name on purpose —
+    # "localhost" only makes sense when running the binary outside compose.
+    environment:
+      APP_PORT: ${APP_PORT:-8081}
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${DB_NAME:-auth_db}
+      DB_SSLMODE: ${DB_SSLMODE:-disable}
+
+      # No default on purpose: refuse to start rather than ship a known secret.
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env — run "make setup" or "cp .env.example .env" then "openssl rand -base64 48"}
+      JWT_ACCESS_EXPIRE: ${JWT_ACCESS_EXPIRE:-15m}
+      JWT_REFRESH_EXPIRE: ${JWT_REFRESH_EXPIRE:-168h}
+
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITLAB_CLIENT_ID: ${GITLAB_CLIENT_ID:-}
+      GITLAB_CLIENT_SECRET: ${GITLAB_CLIENT_SECRET:-}
+
+    ports:
+      - "${APP_PORT:-8081}:${APP_PORT:-8081}"
 
 volumes:
   postgres_data:

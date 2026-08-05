@@ -1,0 +1,15 @@
+# Hot-reload override. Use with:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+# or simply: make dev
+services:
+  app:
+    build:
+      dockerfile: Dockerfile.dev
+    volumes:
+      # Source is mounted so air rebuilds on save. go-build-cache keeps
+      # rebuilds fast across container restarts.
+      - .:/app
+      - go-build-cache:/root/.cache/go-build
+
+volumes:
+  go-build-cache:
