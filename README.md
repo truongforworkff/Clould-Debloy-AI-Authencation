@@ -66,6 +66,22 @@ TOKEN=$(curl -s -X POST http://localhost:8081/auth/login \
 curl http://localhost:8081/auth/me -H "Authorization: Bearer $TOKEN"
 ```
 
+## Testing
+
+```bash
+make test              # go test ./... -race -count=1, no database needed
+./scripts/test_api.sh  # curl smoke test against a running server
+```
+
+`test/api` drives the real router, handlers, service, DTO validation and JWT
+middleware with an in-memory repository standing in for PostgreSQL, so the HTTP
+contract is covered without any infrastructure. `scripts/test_api.sh` then
+checks the same flow end to end against a live server, which is what catches
+migration and configuration problems. `api/auth.http` holds the same requests
+for VS Code REST Client / GoLand.
+
+`docs/TESTING.md` documents both, including troubleshooting.
+
 ## Configuration
 
 All settings come from the environment; see `.env.example` for the full list.

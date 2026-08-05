@@ -1,0 +1,124 @@
+# Auth API — request collection
+#
+# Mở file này bằng VS Code (extension "REST Client") hoặc GoLand/IntelliJ
+# rồi bấm "Send Request" trên từng block.
+#
+# Chạy theo thứ tự: Register -> Login (tự lưu token) -> Me.
+
+@baseUrl = http://localhost:8081
+@email = dev@example.com
+@username = devuser
+@password = Secret123!
+
+### Liveness — 200, không chạm database
+GET {{baseUrl}}/healthz
+
+### Readiness — 200 nếu database trả lời, 503 nếu không
+GET {{baseUrl}}/readyz
+
+### Register — 201 Created
+# username phải là alphanum, 3-100 ký tự; password 8-72 ký tự
+# @name register
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "username": "{{username}}",
+  "password": "{{password}}"
+}
+
+### Register lần 2 cùng email — 409 {"error":"email already registered"}
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "username": "{{username}}",
+  "password": "{{password}}"
+}
+
+### Register trùng username, khác email — 409 {"error":"username already taken"}
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "another@example.com",
+  "username": "{{username}}",
+  "password": "{{password}}"
+}
+
+### Register password quá ngắn — 400 (binding "min=8")
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "shortpw@example.com",
+  "username": "shortpw",
+  "password": "1234"
+}
+
+### Register username có dấu gạch ngang — 400 (binding "alphanum")
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "dash@example.com",
+  "username": "co-dau-gach",
+  "password": "{{password}}"
+}
+
+### Login — 200, trả access_token + expires_in
+# @name login
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+### Lấy token từ response của request login ở trên
+@token = {{login.response.body.access_token}}
+
+### Login sai mật khẩu — 401 {"error":"invalid email or password"}
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "sai-mat-khau"
+}
+
+### Login email không tồn tại — 401, message giống hệt case sai mật khẩu
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "khong-ton-tai@example.com",
+  "password": "{{password}}"
+}
+
+### Login email sai định dạng — 400 (binding "required,email")
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "khong-phai-email",
+  "password": "{{password}}"
+}
+
+### Me — 200, trả user_id + email lấy từ claims trong token
+GET {{baseUrl}}/auth/me
+Authorization: Bearer {{token}}
+
+### Me không kèm token — 401 {"error":"missing authorization header"}
+GET {{baseUrl}}/auth/me
+
+### Me thiếu prefix "Bearer " — 401 {"error":"invalid authorization format"}
+GET {{baseUrl}}/auth/me
+Authorization: {{token}}
+
+### Me với token rác — 401 {"error":"invalid token"}
+GET {{baseUrl}}/auth/me
+Authorization: Bearer khong.phai.jwt
