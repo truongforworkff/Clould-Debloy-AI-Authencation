@@ -102,6 +102,19 @@ troubleshooting, and what the tests deliberately do not cover.
 for a tester who does not read Go. `docs/HUONG-DAN.md` covers running the
 service on Windows.
 
+## Requirements specification
+
+`docs/REQUIREMENTS.md` is the Markdown rendering of the platform specification
+(`AUTOSR4.DOC`, v6.0): 132 functional requirements across blocks A–F, each with
+its description, acceptance criteria and priority. Committed so requirements
+are greppable and reviewable in the repo rather than living only in a Word file
+someone has to be sent.
+
+This service implements part of section 2.1, Authentication and User
+Management, in block A. The appendix at the end of that document records which
+of those requirements are done, which are partial, and what still blocks the
+rest.
+
 ## Configuration
 
 All settings come from the environment; see `.env.example` for the full list.
