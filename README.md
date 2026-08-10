@@ -115,6 +115,21 @@ Management, in block A. The appendix at the end of that document records which
 of those requirements are done, which are partial, and what still blocks the
 rest.
 
+## Database design
+
+`docs/DATABASE-DESIGN.md` is the platform data model derived from those 132
+requirements: 64 tables across 11 schemas, with Mermaid ER diagrams GitHub
+renders inline and a note on each table saying which requirement put it there.
+`docs/database.dbml` is the same schema in DBML — paste it into
+[dbdiagram.io](https://dbdiagram.io/d) for an interactive diagram, or run
+`npx @dbml/cli dbml2sql --postgres docs/database.dbml` to get the DDL.
+
+That design is the target, not the current state. What `internal/model`
+migrates today is a small subset and is **not** compatible with it; adopting
+the design is a migration, not a rename. Three schema decisions are
+deliberately left open at the end of the document because answering them
+guesses at business rules the specification never states.
+
 ## Configuration
 
 All settings come from the environment; see `.env.example` for the full list.
