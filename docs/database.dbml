@@ -5,7 +5,18 @@
 //  Nguồn: docs/REQUIREMENTS.md (AUTOSR4 v6.0, 132 yêu cầu chức năng).
 //  Bản mô tả có diễn giải: docs/DATABASE-DESIGN.md
 //
-//  Quy ước:
+//  Quy ước đặt tên:
+//    - Một schema cho mỗi khối chức năng: a_control, b_reasoning, c_patch,
+//      d_deploy, e_knowledge, f_integration. Tên có tiền tố chữ cái nên
+//      mọi công cụ sắp xếp chúng đúng thứ tự luồng A → F.
+//    - Tên bảng mang tiền tố vùng nghiệp vụ, nên đọc tên là biết chỗ đứng:
+//        iam_  danh tính      svc_  dịch vụ       pol_  chính sách
+//        inc_  sự cố          apr_  phê duyệt     rsn_  suy luận
+//        pch_  bản vá         dep_  triển khai    kb_   tri thức
+//        aud_  kiểm toán      int_  tích hợp
+//      Năm tiền tố đầu đều thuộc khối A.
+//
+//  Quy ước khác:
 //    - Mọi bảng có created_at; bảng có sửa đổi thì thêm updated_at.
 //    - Mọi bảng nghiệp vụ mang organization_id và bật Row Level Security
 //      (FR-E-19). RLS không biểu diễn được trong DBML — xem DATABASE-DESIGN.md.
@@ -19,17 +30,25 @@
 //    1. Row Level Security trên mọi bảng có organization_id (FR-E-19).
 //    2. Partial unique index, ví dụ "một permission_scope đang hiệu lực mỗi
 //       dịch vụ": UNIQUE (service_id) WHERE superseded_at IS NULL.
-//    3. REVOKE UPDATE, DELETE trên audit.audit_logs (FR-E-12).
+//    3. REVOKE UPDATE, DELETE trên e_knowledge.aud_logs (FR-E-12).
 // =============================================================================
 
 Project autosre {
   database_type: 'PostgreSQL'
   Note: '''
-    Nền tảng AutoSRE — 64 bảng trong 11 schema.
+    Nền tảng AutoSRE — 64 bảng trong 6 schema, mỗi schema là một khối
+    chức năng của đặc tả:
 
-    Năm tầng: danh tính (iam), danh mục & chính sách (catalog, policy),
-    luồng sự cố (incident, reasoning, patch, approval, deploy),
-    tri thức & kiểm toán (knowledge, audit), tích hợp (integration).
+      a_control      39 bảng   Control Panel — người dùng, dịch vụ, luật,
+                               sự cố, phê duyệt. Điều phối toàn hệ thống.
+      b_reasoning     5 bảng   Core Reasoning — giả thuyết và bằng chứng.
+      c_patch         3 bảng   Patch & Sandbox — bản vá, chạy thử, kiểm chứng.
+      d_deploy        6 bảng   Deployment & Rollback — triển khai, hoàn tác.
+      e_knowledge     5 bảng   Knowledge & Data — bài học và sổ kiểm toán.
+      f_integration   6 bảng   Integration — adapter ra hệ thống ngoài.
+
+    Một sự cố đi qua: inc_* → rsn_* → pch_* → apr_* → dep_* → kb_*,
+    mọi bước ghi vào aud_*.
 
     Ba quyết định schema cố ý để ngỏ, xem cuối docs/DATABASE-DESIGN.md:
     1. Một người dùng thuộc một hay nhiều tổ chức (hiện chọn nhiều).
@@ -39,39 +58,47 @@ Project autosre {
 }
 
 // =============================================================================
-//  1 · iam — danh tính và truy cập (12 bảng)
+//  KHỐI A · CONTROL PANEL
+//  39 bảng · schema a_control
+//
+//  Người dùng ngồi ở đây. Cũng là bộ điều phối duy nhất — B, C, D nhận việc
+//  từ A và không bao giờ gọi lẫn nhau.
+// =============================================================================
+
+// =============================================================================
+//  A.1 · iam_* — danh tính và truy cập (12 bảng)
 //  Danh tính là dữ liệu toàn cục: users KHÔNG mang organization_id.
 //  Quan hệ với tổ chức nằm ở organization_members; vai trò cấp theo
 //  từng tổ chức qua user_roles (FR-A-04).
 // =============================================================================
 
-Enum iam.entity_status {
+Enum a_control.entity_status {
   active
   disabled
 }
 
-Enum iam.idp_kind {
+Enum a_control.idp_kind {
   oidc
   saml
 }
 
-Enum iam.role_code {
+Enum a_control.role_code {
   on_call_sre
   developer
   eng_manager
   system_admin
 }
 
-Table iam.organizations [headercolor: #1F6FB2] {
+Table a_control.iam_orgs [headercolor: #1F6FB2] {
   id uuid [pk]
   name text [not null]
   slug citext [not null, unique, note: 'định danh trong URL']
-  status iam.entity_status [not null, default: 'active']
+  status a_control.entity_status [not null, default: 'active']
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]
 }
 
-Table iam.users [headercolor: #1F6FB2] {
+Table a_control.iam_users [headercolor: #1F6FB2] {
   id uuid [pk]
   email citext [not null, unique]
   username citext [not null, unique]
@@ -79,7 +106,7 @@ Table iam.users [headercolor: #1F6FB2] {
   avatar_url text
   password_hash text [note: 'bcrypt; chỉ tài khoản dự phòng, đăng nhập thường đi qua IdP']
   is_break_glass boolean [not null, default: false, note: '[FR-A-02] tài khoản dự phòng khi IdP chết']
-  status iam.entity_status [not null, default: 'active', note: '[FR-A-03] vô hiệu hoá, không xoá cứng']
+  status a_control.entity_status [not null, default: 'active', note: '[FR-A-03] vô hiệu hoá, không xoá cứng']
   disabled_at timestamptz
   last_login_at timestamptz
   created_at timestamptz [not null, default: `now()`]
@@ -88,10 +115,10 @@ Table iam.users [headercolor: #1F6FB2] {
   Note: '[FR-A-03] Không có đường xoá dòng. Vô hiệu hoá chặn đăng nhập nhưng giữ nguyên mọi tham chiếu lịch sử trong kiểm toán.'
 }
 
-Table iam.identity_providers [headercolor: #1F6FB2] {
+Table a_control.iam_identity_providers [headercolor: #1F6FB2] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  kind iam.idp_kind [not null]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  kind a_control.idp_kind [not null]
   issuer text [not null]
   client_id text
   metadata_url text
@@ -105,10 +132,10 @@ Table iam.identity_providers [headercolor: #1F6FB2] {
   Note: '[FR-A-01] Đăng nhập qua IdP của tổ chức.'
 }
 
-Table iam.user_identities [headercolor: #1F6FB2] {
+Table a_control.iam_user_identities [headercolor: #1F6FB2] {
   id uuid [pk]
-  user_id uuid [not null, ref: > iam.users.id]
-  identity_provider_id uuid [not null, ref: > iam.identity_providers.id]
+  user_id uuid [not null, ref: > a_control.iam_users.id]
+  identity_provider_id uuid [not null, ref: > a_control.iam_identity_providers.id]
   subject text [not null, note: 'sub từ IdP, bất biến']
   linked_at timestamptz [not null, default: `now()`]
 
@@ -117,9 +144,9 @@ Table iam.user_identities [headercolor: #1F6FB2] {
   }
 }
 
-Table iam.organization_members [headercolor: #1F6FB2] {
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  user_id uuid [not null, ref: > iam.users.id]
+Table a_control.iam_org_members [headercolor: #1F6FB2] {
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  user_id uuid [not null, ref: > a_control.iam_users.id]
   joined_at timestamptz [not null, default: `now()`]
 
   indexes {
@@ -127,19 +154,19 @@ Table iam.organization_members [headercolor: #1F6FB2] {
   }
 }
 
-Table iam.roles [headercolor: #1F6FB2] {
+Table a_control.iam_roles [headercolor: #1F6FB2] {
   id uuid [pk]
-  code iam.role_code [not null, unique]
+  code a_control.role_code [not null, unique]
   description text
 
   Note: '[FR-A-04] Bốn vai trò do đặc tả quy định, không phải danh sách mở.'
 }
 
-Table iam.user_roles [headercolor: #1F6FB2] {
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  user_id uuid [not null, ref: > iam.users.id]
-  role_id uuid [not null, ref: > iam.roles.id]
-  granted_by uuid [ref: > iam.users.id]
+Table a_control.iam_user_roles [headercolor: #1F6FB2] {
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  user_id uuid [not null, ref: > a_control.iam_users.id]
+  role_id uuid [not null, ref: > a_control.iam_roles.id]
+  granted_by uuid [ref: > a_control.iam_users.id]
   granted_at timestamptz [not null, default: `now()`]
   revoked_at timestamptz [note: 'NULL = đang hiệu lực']
 
@@ -150,9 +177,9 @@ Table iam.user_roles [headercolor: #1F6FB2] {
   Note: '[FR-A-04] Vai trò cấp theo từng tổ chức. Cùng một người có thể là developer ở tổ chức này và eng_manager ở tổ chức khác.'
 }
 
-Table iam.teams [headercolor: #1F6FB2] {
+Table a_control.iam_teams [headercolor: #1F6FB2] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
   name text [not null]
   created_at timestamptz [not null, default: `now()`]
 
@@ -161,9 +188,9 @@ Table iam.teams [headercolor: #1F6FB2] {
   }
 }
 
-Table iam.team_members [headercolor: #1F6FB2] {
-  team_id uuid [not null, ref: > iam.teams.id]
-  user_id uuid [not null, ref: > iam.users.id]
+Table a_control.iam_team_members [headercolor: #1F6FB2] {
+  team_id uuid [not null, ref: > a_control.iam_teams.id]
+  user_id uuid [not null, ref: > a_control.iam_users.id]
   added_at timestamptz [not null, default: `now()`]
 
   indexes {
@@ -171,10 +198,10 @@ Table iam.team_members [headercolor: #1F6FB2] {
   }
 }
 
-Table iam.sessions [headercolor: #1F6FB2] {
+Table a_control.iam_sessions [headercolor: #1F6FB2] {
   id uuid [pk]
-  user_id uuid [not null, ref: > iam.users.id]
-  organization_id uuid [not null, ref: > iam.organizations.id, note: 'tổ chức phiên này đang thao tác']
+  user_id uuid [not null, ref: > a_control.iam_users.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id, note: 'tổ chức phiên này đang thao tác']
   ip_address inet
   user_agent text
   last_seen_at timestamptz [not null, note: '[FR-A-05] mốc tính hết hạn theo nhàn rỗi']
@@ -186,19 +213,19 @@ Table iam.sessions [headercolor: #1F6FB2] {
   Note: '[FR-A-05] Hai loại hết hạn tách biệt: nhàn rỗi thì trượt theo last_seen_at, tuyệt đối thì không.'
 }
 
-Table iam.refresh_tokens [headercolor: #1F6FB2] {
+Table a_control.iam_refresh_tokens [headercolor: #1F6FB2] {
   id uuid [pk]
-  session_id uuid [not null, ref: > iam.sessions.id]
+  session_id uuid [not null, ref: > a_control.iam_sessions.id]
   token_hash text [not null, unique, note: 'SHA-256; token thô không bao giờ được lưu']
   expires_at timestamptz [not null]
   used_at timestamptz [note: 'NULL = chưa tiêu']
-  replaced_by_id uuid [ref: > iam.refresh_tokens.id, note: 'chuỗi xoay vòng']
+  replaced_by_id uuid [ref: > a_control.iam_refresh_tokens.id, note: 'chuỗi xoay vòng']
   created_at timestamptz [not null, default: `now()`]
 
   Note: 'Token mờ, không phải JWT — vì JWT không thu hồi được. Dùng lại token đã tiêu là dấu hiệu bị đánh cắp: lần theo replaced_by_id để thu hồi toàn bộ phiên.'
 }
 
-Table iam.login_attempts [headercolor: #1F6FB2] {
+Table a_control.iam_login_attempts [headercolor: #1F6FB2] {
   id uuid [pk]
   email citext [not null]
   ip_address inet
@@ -222,23 +249,23 @@ Table iam.login_attempts [headercolor: #1F6FB2] {
 }
 
 // =============================================================================
-//  2 · catalog — dịch vụ và sở hữu (5 bảng)
+//  A.2 · svc_* — dịch vụ và sở hữu (5 bảng)
 //  FR-A-09 đòi xác định được người duyệt hợp lệ tại MỘT THỜI ĐIỂM BẤT KỲ,
 //  nên lịch trực phải là các ca có mốc thời gian, không phải danh sách người.
 // =============================================================================
 
-Enum catalog.service_mode {
+Enum a_control.service_mode {
   normal
   shadow
 }
 
-Enum catalog.criticality {
+Enum a_control.criticality {
   tier1
   tier2
   tier3
 }
 
-Enum catalog.source_kind {
+Enum a_control.source_kind {
   logs
   metrics
   traces
@@ -247,14 +274,14 @@ Enum catalog.source_kind {
   chat
 }
 
-Table catalog.services [headercolor: #2E7D5B] {
+Table a_control.svc_services [headercolor: #2E7D5B] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
   name text [not null]
   environment text [not null, note: 'production|staging|…']
-  criticality catalog.criticality [not null]
+  criticality a_control.criticality [not null]
   autosre_enabled boolean [not null, default: false, note: '[FR-A-10] bật/tắt theo từng dịch vụ']
-  mode catalog.service_mode [not null, default: 'shadow', note: '[FR-A-42] chế độ quan sát mặc định']
+  mode a_control.service_mode [not null, default: 'shadow', note: '[FR-A-42] chế độ quan sát mặc định']
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]
 
@@ -263,11 +290,11 @@ Table catalog.services [headercolor: #2E7D5B] {
   }
 }
 
-Table catalog.service_data_sources [headercolor: #2E7D5B] {
+Table a_control.svc_data_sources [headercolor: #2E7D5B] {
   id uuid [pk]
-  service_id uuid [not null, ref: > catalog.services.id]
-  source_kind catalog.source_kind [not null]
-  integration_id uuid [not null, ref: > integration.integrations.id]
+  service_id uuid [not null, ref: > a_control.svc_services.id]
+  source_kind a_control.source_kind [not null]
+  integration_id uuid [not null, ref: > f_integration.int_integrations.id]
   required boolean [not null, default: false, note: '[FR-A-08]']
 
   indexes {
@@ -277,9 +304,9 @@ Table catalog.service_data_sources [headercolor: #2E7D5B] {
   Note: '[FR-A-08] Bật AutoSRE bị chặn nếu chưa khai báo tối thiểu nguồn log và kho mã nguồn. Cột required là cách ép tiêu chí đó ở tầng dữ liệu.'
 }
 
-Table catalog.service_teams [headercolor: #2E7D5B] {
-  service_id uuid [not null, ref: > catalog.services.id]
-  team_id uuid [not null, ref: > iam.teams.id]
+Table a_control.svc_teams [headercolor: #2E7D5B] {
+  service_id uuid [not null, ref: > a_control.svc_services.id]
+  team_id uuid [not null, ref: > a_control.iam_teams.id]
   relation text [not null, note: 'owner|responder']
 
   indexes {
@@ -287,18 +314,18 @@ Table catalog.service_teams [headercolor: #2E7D5B] {
   }
 }
 
-Table catalog.oncall_schedules [headercolor: #2E7D5B] {
+Table a_control.svc_oncall_schedules [headercolor: #2E7D5B] {
   id uuid [pk]
-  service_id uuid [not null, ref: > catalog.services.id]
+  service_id uuid [not null, ref: > a_control.svc_services.id]
   name text [not null]
   timezone text [not null]
   created_at timestamptz [not null, default: `now()`]
 }
 
-Table catalog.oncall_shifts [headercolor: #2E7D5B] {
+Table a_control.svc_oncall_shifts [headercolor: #2E7D5B] {
   id uuid [pk]
-  schedule_id uuid [not null, ref: > catalog.oncall_schedules.id]
-  user_id uuid [not null, ref: > iam.users.id]
+  schedule_id uuid [not null, ref: > a_control.svc_oncall_schedules.id]
+  user_id uuid [not null, ref: > a_control.iam_users.id]
   starts_at timestamptz [not null]
   ends_at timestamptz [not null]
 
@@ -310,19 +337,19 @@ Table catalog.oncall_shifts [headercolor: #2E7D5B] {
 }
 
 // =============================================================================
-//  3 · policy — chính sách và an toàn (8 bảng)
+//  A.3 · pol_* — chính sách và an toàn (8 bảng)
 //  Mọi bảng ở đây đều có phiên bản: sửa cấu hình là THÊM DÒNG, không ghi đè
 //  (FR-E-16, FR-A-14). Nhờ vậy sự cố ghim được đúng bản đang hiệu lực lúc mở.
 // =============================================================================
 
-Table policy.permission_scopes [headercolor: #B03A2E] {
+Table a_control.pol_permission_scopes [headercolor: #B03A2E] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  service_id uuid [ref: > catalog.services.id, note: 'NULL = mặc định toàn tổ chức']
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  service_id uuid [ref: > a_control.svc_services.id, note: 'NULL = mặc định toàn tổ chức']
   tier integer [not null, note: '[FR-A-11] 1 chỉ đọc · 2 sandbox · 3 cấu hình whitelist · 4 tạo pull request']
   effective_from timestamptz [not null]
   superseded_at timestamptz [note: 'NULL = đang hiệu lực']
-  changed_by uuid [not null, ref: > iam.users.id]
+  changed_by uuid [not null, ref: > a_control.iam_users.id]
   change_reason text [not null, note: '[FR-A-14] bắt buộc, không cho để trống']
   created_at timestamptz [not null, default: `now()`]
 
@@ -333,9 +360,9 @@ Table policy.permission_scopes [headercolor: #B03A2E] {
   Note: '[FR-A-11][FR-A-14] Dòng phiên bản, không sửa tại chỗ. Duy nhất một bản đang hiệu lực trên mỗi dịch vụ — ép bằng partial unique index WHERE superseded_at IS NULL, DBML không biểu diễn được.'
 }
 
-Table policy.config_whitelist_keys [headercolor: #B03A2E] {
+Table a_control.pol_config_whitelist [headercolor: #B03A2E] {
   id uuid [pk]
-  permission_scope_id uuid [not null, ref: > policy.permission_scopes.id]
+  permission_scope_id uuid [not null, ref: > a_control.pol_permission_scopes.id]
   config_key text [not null]
 
   indexes {
@@ -345,19 +372,19 @@ Table policy.config_whitelist_keys [headercolor: #B03A2E] {
   Note: '[FR-A-12] Mặc định RỖNG. Tier 3 không có nghĩa là sửa được mọi cấu hình — chỉ những khoá được liệt kê ở đây.'
 }
 
-Table policy.threshold_sets [headercolor: #B03A2E] {
+Table a_control.pol_threshold_sets [headercolor: #B03A2E] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  service_id uuid [ref: > catalog.services.id, note: 'NULL = áp cho toàn tổ chức']
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  service_id uuid [ref: > a_control.svc_services.id, note: 'NULL = áp cho toàn tổ chức']
   valid_from timestamptz [not null]
   valid_to timestamptz [note: '[FR-E-17] NULL = đang hiệu lực']
-  changed_by uuid [not null, ref: > iam.users.id]
+  changed_by uuid [not null, ref: > a_control.iam_users.id]
   change_reason text [not null]
   created_at timestamptz [not null, default: `now()`]
 }
 
-Table policy.threshold_values [headercolor: #B03A2E] {
-  threshold_set_id uuid [not null, ref: > policy.threshold_sets.id]
+Table a_control.pol_threshold_values [headercolor: #B03A2E] {
+  threshold_set_id uuid [not null, ref: > a_control.pol_threshold_sets.id]
   key text [not null, note: 'min_confidence|approval_deadline|canary_step|…']
   value numeric [not null]
   allowed_min numeric [note: '[NGOÀI ĐẶC TẢ] xem ghi chú bảng']
@@ -379,9 +406,9 @@ Table policy.threshold_values [headercolor: #B03A2E] {
   '''
 }
 
-Table policy.policy_rules [headercolor: #B03A2E] {
+Table a_control.pol_rules [headercolor: #B03A2E] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
   code text [not null]
   description text
   expression text [not null, note: 'biểu thức đánh giá được']
@@ -393,27 +420,27 @@ Table policy.policy_rules [headercolor: #B03A2E] {
   }
 }
 
-Table policy.policy_violations [headercolor: #B03A2E] {
+Table a_control.pol_violations [headercolor: #B03A2E] {
   id uuid [pk]
-  policy_rule_id uuid [not null, ref: > policy.policy_rules.id]
-  incident_id uuid [ref: > incident.incidents.id]
+  policy_rule_id uuid [not null, ref: > a_control.pol_rules.id]
+  incident_id uuid [ref: > a_control.inc_incidents.id]
   attempted_by text [not null, note: 'user|block_b|block_c|block_d']
-  attempted_user_id uuid [ref: > iam.users.id]
+  attempted_user_id uuid [ref: > a_control.iam_users.id]
   attempted_payload jsonb
   occurred_at timestamptz [not null, default: `now()`]
 
   Note: 'Vi phạm bị chặn vẫn được ghi lại. Hành động không xảy ra không có nghĩa là không cần biết ai đã thử.'
 }
 
-Table policy.kill_switches [headercolor: #B03A2E] {
+Table a_control.pol_kill_switches [headercolor: #B03A2E] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  service_id uuid [ref: > catalog.services.id, note: 'NULL = toàn hệ thống']
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  service_id uuid [ref: > a_control.svc_services.id, note: 'NULL = toàn hệ thống']
   engaged boolean [not null, default: false]
   allows_rollback boolean [not null, default: true, note: '[NGOÀI ĐẶC TẢ] xem ghi chú bảng']
-  engaged_by uuid [ref: > iam.users.id]
+  engaged_by uuid [ref: > a_control.iam_users.id]
   engaged_at timestamptz
-  released_by uuid [ref: > iam.users.id]
+  released_by uuid [ref: > a_control.iam_users.id]
   released_at timestamptz
   reason text
 
@@ -432,31 +459,31 @@ Table policy.kill_switches [headercolor: #B03A2E] {
   '''
 }
 
-Table policy.freeze_windows [headercolor: #B03A2E] {
+Table a_control.pol_freeze_windows [headercolor: #B03A2E] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  service_id uuid [ref: > catalog.services.id, note: 'NULL = toàn tổ chức']
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  service_id uuid [ref: > a_control.svc_services.id, note: 'NULL = toàn tổ chức']
   starts_at timestamptz [not null]
   ends_at timestamptz [not null]
   reason text
-  created_by uuid [not null, ref: > iam.users.id]
+  created_by uuid [not null, ref: > a_control.iam_users.id]
 
   Note: 'Cửa sổ đóng băng triển khai. Khối D kiểm tra trước khi ghi.'
 }
 
 // =============================================================================
-//  4 · incident — vòng đời sự cố (6 bảng)
+//  A.4 · inc_* — vòng đời sự cố (6 bảng)
 // =============================================================================
 
-Enum incident.actor_type {
+Enum a_control.actor_type {
   user
   block
   system
 }
 
-Table incident.ingest_endpoints [headercolor: #B9770E] {
+Table a_control.inc_ingest_endpoints [headercolor: #B9770E] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
   name text [not null]
   token_hash text [not null, unique, note: '[FR-A-16] chỉ lưu băm, không lưu token']
   enabled boolean [not null, default: true]
@@ -464,11 +491,11 @@ Table incident.ingest_endpoints [headercolor: #B9770E] {
   rotated_at timestamptz
 }
 
-Table incident.alerts [headercolor: #B9770E] {
+Table a_control.inc_alerts [headercolor: #B9770E] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  ingest_endpoint_id uuid [not null, ref: > incident.ingest_endpoints.id]
-  incident_id uuid [ref: > incident.incidents.id, note: 'NULL nếu bị từ chối hoặc chưa gộp']
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  ingest_endpoint_id uuid [not null, ref: > a_control.inc_ingest_endpoints.id]
+  incident_id uuid [ref: > a_control.inc_incidents.id, note: 'NULL nếu bị từ chối hoặc chưa gộp']
   dedup_key text [not null, note: '[FR-A-23]']
   payload jsonb [not null]
   accepted boolean [not null]
@@ -482,15 +509,15 @@ Table incident.alerts [headercolor: #B9770E] {
   Note: '[FR-A-23] Ràng buộc duy nhất trên (organization_id, dedup_key) là cách chống trùng lặp ở TẦNG DỮ LIỆU. Kiểm tra trong mã sẽ hở khi chạy nhiều tiến trình.'
 }
 
-Table incident.incidents [headercolor: #B9770E] {
+Table a_control.inc_incidents [headercolor: #B9770E] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  service_id uuid [not null, ref: > catalog.services.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  service_id uuid [not null, ref: > a_control.svc_services.id]
   severity text [not null]
   status text [not null, note: '[FR-A-18] 8 trạng thái: new|triaging|diagnosing|patching|awaiting_approval|deploying|verifying|closed']
   alert_count integer [not null, default: 1, note: '[FR-A-17] số cảnh báo đã gộp']
-  permission_scope_id uuid [not null, ref: > policy.permission_scopes.id, note: '[FR-A-11] GHIM phiên bản lúc mở']
-  threshold_set_id uuid [not null, ref: > policy.threshold_sets.id, note: '[FR-A-13] GHIM phiên bản lúc mở']
+  permission_scope_id uuid [not null, ref: > a_control.pol_permission_scopes.id, note: '[FR-A-11] GHIM phiên bản lúc mở']
+  threshold_set_id uuid [not null, ref: > a_control.pol_threshold_sets.id, note: '[FR-A-13] GHIM phiên bản lúc mở']
   outcome_label text [note: '[FR-E-09] resolved|misdiagnosed|inconclusive']
   opened_at timestamptz [not null, default: `now()`]
   closed_at timestamptz
@@ -503,13 +530,13 @@ Table incident.incidents [headercolor: #B9770E] {
   Note: 'Hai khoá ngoại ghim phiên bản là điểm cốt lõi: đổi quyền hay đổi ngưỡng giữa chừng KHÔNG hồi tố lên sự cố đang chạy.'
 }
 
-Table incident.incident_transitions [headercolor: #B9770E] {
+Table a_control.inc_transitions [headercolor: #B9770E] {
   id uuid [pk]
-  incident_id uuid [not null, ref: > incident.incidents.id]
+  incident_id uuid [not null, ref: > a_control.inc_incidents.id]
   from_status text
   to_status text [not null]
-  actor_type incident.actor_type [not null]
-  actor_user_id uuid [ref: > iam.users.id]
+  actor_type a_control.actor_type [not null]
+  actor_user_id uuid [ref: > a_control.iam_users.id]
   reason text
   occurred_at timestamptz [not null, default: `now()`]
 
@@ -520,19 +547,19 @@ Table incident.incident_transitions [headercolor: #B9770E] {
   Note: '[FR-A-18][FR-A-19] Lịch sử chuyển trạng thái đầy đủ, không chỉ trạng thái hiện tại.'
 }
 
-Table incident.pipeline_runs [headercolor: #B9770E] {
+Table a_control.inc_pipeline_runs [headercolor: #B9770E] {
   id uuid [pk]
-  incident_id uuid [not null, ref: > incident.incidents.id]
+  incident_id uuid [not null, ref: > a_control.inc_incidents.id]
   started_at timestamptz [not null, default: `now()`]
   finished_at timestamptz
   cancel_requested_at timestamptz [note: '[FR-A-21] người dùng bấm huỷ']
-  cancelled_by uuid [ref: > iam.users.id]
+  cancelled_by uuid [ref: > a_control.iam_users.id]
   outcome text [note: 'completed|cancelled|failed|timeout']
 }
 
-Table incident.pipeline_steps [headercolor: #B9770E] {
+Table a_control.inc_pipeline_steps [headercolor: #B9770E] {
   id uuid [pk]
-  pipeline_run_id uuid [not null, ref: > incident.pipeline_runs.id]
+  pipeline_run_id uuid [not null, ref: > a_control.inc_pipeline_runs.id]
   block text [not null, note: 'B|C|D']
   attempt_no integer [not null, default: 1, note: '[FR-A-22]']
   status text [not null]
@@ -548,174 +575,45 @@ Table incident.pipeline_steps [headercolor: #B9770E] {
 }
 
 // =============================================================================
-//  5 · reasoning — chẩn đoán (5 bảng)
+//  A.5 · apr_* — phê duyệt (8 bảng)
 // =============================================================================
 
-Enum reasoning.collection_status {
-  present
-  empty
-  unsupported
-}
-
-Enum reasoning.masking_category {
-  secret
-  token
-  pii
-}
-
-Table reasoning.context_snapshots [headercolor: #6C3483] {
-  id uuid [pk]
-  incident_id uuid [not null, ref: > incident.incidents.id]
-  source_kind catalog.source_kind [not null]
-  integration_id uuid [ref: > integration.integrations.id]
-  collection_status reasoning.collection_status [not null, note: '[FR-F-06] ba trạng thái, không phải hai']
-  record_count integer
-  range_start timestamptz
-  range_end timestamptz
-  content_ref text [note: 'trỏ tới object storage']
-  collected_at timestamptz [not null, default: `now()`]
-
-  Note: '[FR-F-06] "Không có dữ liệu" và "nguồn không hỗ trợ" là hai chuyện khác nhau. Gộp lại thành NULL sẽ khiến chẩn đoán tự tin nhầm.'
-}
-
-Table reasoning.hypotheses [headercolor: #6C3483] {
-  id uuid [pk]
-  incident_id uuid [not null, ref: > incident.incidents.id]
-  rank integer [not null]
-  statement text [not null]
-  confidence numeric [not null, note: '[FR-B-13] 0..1']
-  confidence_basis text [not null, note: '[FR-B-13] vì sao ra con số đó']
-  below_threshold boolean [not null, default: false, note: '[FR-B-15] dưới ngưỡng thì dừng, không sinh vá']
-  created_at timestamptz [not null, default: `now()`]
-
-  indexes {
-    (incident_id, rank) [unique]
-  }
-}
-
-Table reasoning.hypothesis_evidence [headercolor: #6C3483] {
-  id uuid [pk]
-  hypothesis_id uuid [not null, ref: > reasoning.hypotheses.id]
-  context_snapshot_id uuid [not null, ref: > reasoning.context_snapshots.id]
-  excerpt_ref text [not null, note: 'trỏ tới đúng dòng log / khoảng chỉ số']
-
-  Note: '[FR-B-12] "Không giả thuyết nào được trả về nếu thiếu ít nhất một trích dẫn bằng chứng cụ thể." Ràng buộc đó chỉ ép được nếu bằng chứng là BẢN GHI CÓ KHOÁ NGOẠI, không phải một cột văn bản.'
-}
-
-Table reasoning.reasoning_steps [headercolor: #6C3483] {
-  id uuid [pk]
-  hypothesis_id uuid [not null, ref: > reasoning.hypotheses.id]
-  step_no integer [not null]
-  description text [not null]
-  referenced_incident_id uuid [ref: > incident.incidents.id, note: 'tiền lệ đã dùng']
-
-  indexes {
-    (hypothesis_id, step_no) [unique]
-  }
-
-  Note: '[FR-B-14] Chuỗi suy luận đọc được, không phải hộp đen.'
-}
-
-Table reasoning.masking_events [headercolor: #6C3483] {
-  id uuid [pk]
-  incident_id uuid [not null, ref: > incident.incidents.id]
-  detector text [not null]
-  category reasoning.masking_category [not null]
-  occurrences integer [not null]
-  occurred_at timestamptz [not null, default: `now()`]
-
-  Note: '[FR-B-09] Cố tình KHÔNG có cột nào chứa giá trị gốc, kể cả dạng băm. Chỉ được ghi số lượng và loại.'
-}
-
-// =============================================================================
-//  6 · patch — bản vá và kiểm chứng (3 bảng)
-// =============================================================================
-
-Enum patch.patch_type {
-  rollback_plan
-  config_change
-  code_change
-}
-
-Table patch.patches [headercolor: #117864] {
-  id uuid [pk]
-  incident_id uuid [not null, ref: > incident.incidents.id]
-  hypothesis_id uuid [not null, ref: > reasoning.hypotheses.id, note: '[FR-C-04] mọi bản vá phải truy về một giả thuyết']
-  patch_type patch.patch_type [not null]
-  summary text [not null]
-  content_ref text [not null, note: 'diff / manifest ở object storage']
-  pull_request_url text [note: '[FR-C-14] luôn ở trạng thái nháp, không bao giờ tự merge']
-  created_at timestamptz [not null, default: `now()`]
-
-  Note: 'patch_type phải nằm trong phạm vi mà incidents.permission_scope_id cho phép, và bị kiểm lại lần nữa ở khối D (FR-D-03).'
-}
-
-Table patch.sandbox_runs [headercolor: #117864] {
-  id uuid [pk]
-  patch_id uuid [not null, ref: > patch.patches.id]
-  attempt_no integer [not null, default: 1, note: '[FR-C-11]']
-  environment_ref text [not null]
-  isolation_verified boolean [not null, default: false, note: '[FR-C-06] không chạm được production']
-  started_at timestamptz [not null]
-  torn_down_at timestamptz [note: '[FR-C-12] dọn dẹp bắt buộc']
-
-  indexes {
-    (patch_id, attempt_no) [unique]
-  }
-}
-
-Table patch.verifications [headercolor: #117864] {
-  id uuid [pk]
-  sandbox_run_id uuid [not null, unique, ref: - patch.sandbox_runs.id]
-  reproduced_before_patch boolean [not null, note: '[FR-C-08] kịch bản PHẢI thất bại trước']
-  passed_after_patch boolean [not null, note: '[FR-C-08] và PHẢI thành công sau']
-  regression_passed boolean [not null, note: '[FR-C-09]']
-  log_ref text [not null, note: '[FR-C-10] log đầy đủ để người xem lại']
-  verified_at timestamptz [not null, default: `now()`]
-
-  Note: '[FR-C-08] Tiêu chí sắc nhất trong cả đặc tả. Hai boolean riêng biệt làm nó kiểm chứng được bằng một câu truy vấn: WHERE reproduced_before_patch AND passed_after_patch. Một cột "test_passed" duy nhất sẽ nuốt mất phân biệt "vá đúng chỗ" và "kịch bản vốn đã xanh".'
-}
-
-// =============================================================================
-//  7 · approval — phê duyệt (8 bảng)
-// =============================================================================
-
-Enum approval.decision {
+Enum a_control.decision {
   approved
   rejected
   expired
 }
 
-Enum approval.channel {
+Enum a_control.channel {
   slack
   email
   sms
 }
 
-Table approval.approval_requests [headercolor: #A04000] {
+Table a_control.apr_requests [headercolor: #A04000] {
   id uuid [pk]
-  incident_id uuid [not null, ref: > incident.incidents.id]
-  patch_id uuid [not null, ref: > patch.patches.id]
+  incident_id uuid [not null, ref: > a_control.inc_incidents.id]
+  patch_id uuid [not null, ref: > c_patch.pch_patches.id]
   requested_at timestamptz [not null, default: `now()`]
   deadline_at timestamptz [not null, note: '[FR-A-27] hết hạn thì leo thang']
-  decision approval.decision
-  decided_by uuid [ref: > iam.users.id]
+  decision a_control.decision
+  decided_by uuid [ref: > a_control.iam_users.id]
   decided_at timestamptz
-  rejection_reason_id uuid [ref: > approval.rejection_reasons.id, note: '[FR-A-26]']
+  rejection_reason_id uuid [ref: > a_control.apr_rejection_reasons.id, note: '[FR-A-26]']
   rejection_note text
-  delegation_id uuid [ref: > approval.approval_delegations.id, note: '[FR-A-28] quyết theo uỷ quyền']
+  delegation_id uuid [ref: > a_control.apr_delegations.id, note: '[FR-A-28] quyết theo uỷ quyền']
 
   indexes {
     (incident_id, patch_id) [unique]
   }
 
-  Note: '[FR-A-24] Không có bản vá nào được triển khai mà thiếu dòng approved ở đây. Khối D không đọc bảng này trực tiếp — nó đòi một attestation (deploy.attestations).'
+  Note: '[FR-A-24] Không có bản vá nào được triển khai mà thiếu dòng approved ở đây. Khối D không đọc bảng này trực tiếp — nó đòi một attestation (d_deploy.dep_attestations).'
 }
 
-Table approval.evidence_views [headercolor: #A04000] {
+Table a_control.apr_evidence_views [headercolor: #A04000] {
   id uuid [pk]
-  approval_request_id uuid [not null, ref: > approval.approval_requests.id]
-  user_id uuid [not null, ref: > iam.users.id]
+  approval_request_id uuid [not null, ref: > a_control.apr_requests.id]
+  user_id uuid [not null, ref: > a_control.iam_users.id]
   section text [not null, note: 'hypothesis|patch|verification']
   viewed_at timestamptz [not null, default: `now()`]
 
@@ -726,7 +624,7 @@ Table approval.evidence_views [headercolor: #A04000] {
   Note: '[FR-A-25] Bảng khiến yêu cầu này thực thi được Ở PHÍA MÁY CHỦ. Nếu chỉ khoá nút Duyệt trên giao diện thì gọi thẳng API là xong; có bảng này thì ghi quyết định duyệt mà thiếu dòng xem bằng chứng tương ứng sẽ bị chặn.'
 }
 
-Table approval.rejection_reasons [headercolor: #A04000] {
+Table a_control.apr_rejection_reasons [headercolor: #A04000] {
   id uuid [pk]
   code text [not null, unique, note: 'wrong_diagnosis|wrong_patch|too_risky|handled_otherwise']
   label text [not null]
@@ -734,11 +632,11 @@ Table approval.rejection_reasons [headercolor: #A04000] {
   Note: '[FR-A-26] Danh mục đóng, không phải ô văn bản tự do — để lý do từ chối thống kê được và quay lại cải thiện khối B.'
 }
 
-Table approval.approval_delegations [headercolor: #A04000] {
+Table a_control.apr_delegations [headercolor: #A04000] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  delegator_user_id uuid [not null, ref: > iam.users.id]
-  delegate_user_id uuid [not null, ref: > iam.users.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  delegator_user_id uuid [not null, ref: > a_control.iam_users.id]
+  delegate_user_id uuid [not null, ref: > a_control.iam_users.id]
   starts_at timestamptz [not null]
   ends_at timestamptz [not null]
   reason text
@@ -747,19 +645,19 @@ Table approval.approval_delegations [headercolor: #A04000] {
   Note: '[FR-A-28] Uỷ quyền có thời hạn. Quyết định vẫn ghi tên người thực sự bấm, kèm con trỏ tới dòng uỷ quyền.'
 }
 
-Table approval.escalation_policies [headercolor: #A04000] {
+Table a_control.apr_escalation_policies [headercolor: #A04000] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  service_id uuid [ref: > catalog.services.id, note: 'NULL = mặc định tổ chức']
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  service_id uuid [ref: > a_control.svc_services.id, note: 'NULL = mặc định tổ chức']
   name text [not null]
 }
 
-Table approval.escalation_steps [headercolor: #A04000] {
+Table a_control.apr_escalation_steps [headercolor: #A04000] {
   id uuid [pk]
-  policy_id uuid [not null, ref: > approval.escalation_policies.id]
+  policy_id uuid [not null, ref: > a_control.apr_escalation_policies.id]
   step_no integer [not null]
-  target_user_id uuid [ref: > iam.users.id]
-  target_team_id uuid [ref: > iam.teams.id]
+  target_user_id uuid [ref: > a_control.iam_users.id]
+  target_team_id uuid [ref: > a_control.iam_teams.id]
   wait_for interval [not null, note: 'chờ bao lâu trước khi sang bước sau']
 
   indexes {
@@ -767,10 +665,10 @@ Table approval.escalation_steps [headercolor: #A04000] {
   }
 }
 
-Table approval.escalations [headercolor: #A04000] {
+Table a_control.apr_escalations [headercolor: #A04000] {
   id uuid [pk]
-  approval_request_id uuid [not null, ref: > approval.approval_requests.id]
-  escalation_step_id uuid [not null, ref: > approval.escalation_steps.id]
+  approval_request_id uuid [not null, ref: > a_control.apr_requests.id]
+  escalation_step_id uuid [not null, ref: > a_control.apr_escalation_steps.id]
   escalated_at timestamptz [not null, default: `now()`]
 
   Note: '''
@@ -783,13 +681,13 @@ Table approval.escalations [headercolor: #A04000] {
   '''
 }
 
-Table approval.notifications [headercolor: #A04000] {
+Table a_control.apr_notifications [headercolor: #A04000] {
   id uuid [pk]
-  approval_request_id uuid [not null, ref: > approval.approval_requests.id]
-  recipient_user_id uuid [not null, ref: > iam.users.id]
-  channel approval.channel [not null]
+  approval_request_id uuid [not null, ref: > a_control.apr_requests.id]
+  recipient_user_id uuid [not null, ref: > a_control.iam_users.id]
+  channel a_control.channel [not null]
   is_fallback boolean [not null, default: false, note: '[FR-A-30] kênh dự phòng khi kênh chính hỏng']
-  reminder_of_id uuid [ref: > approval.notifications.id, note: '[FR-A-32] nhắc lại của thông báo nào']
+  reminder_of_id uuid [ref: > a_control.apr_notifications.id, note: '[FR-A-32] nhắc lại của thông báo nào']
   delivered boolean [not null, default: false]
   delivered_at timestamptz
   error_message text
@@ -797,22 +695,174 @@ Table approval.notifications [headercolor: #A04000] {
 }
 
 // =============================================================================
-//  8 · deploy — triển khai (6 bảng)
+//  KHỐI B · CORE REASONING ENGINE
+//  5 bảng · schema b_reasoning
+//
+//  AI đọc log rồi đưa giả thuyết. Nhỏ vì mô hình không nằm trong database —
+//  ở đây chỉ lưu kết quả suy luận và bằng chứng dẫn tới nó.
+// =============================================================================
+
+// =============================================================================
+//  B.1 · rsn_* — chẩn đoán (5 bảng)
+// =============================================================================
+
+Enum b_reasoning.collection_status {
+  present
+  empty
+  unsupported
+}
+
+Enum b_reasoning.masking_category {
+  secret
+  token
+  pii
+}
+
+Table b_reasoning.rsn_context_snapshots [headercolor: #6C3483] {
+  id uuid [pk]
+  incident_id uuid [not null, ref: > a_control.inc_incidents.id]
+  source_kind a_control.source_kind [not null]
+  integration_id uuid [ref: > f_integration.int_integrations.id]
+  collection_status b_reasoning.collection_status [not null, note: '[FR-F-06] ba trạng thái, không phải hai']
+  record_count integer
+  range_start timestamptz
+  range_end timestamptz
+  content_ref text [note: 'trỏ tới object storage']
+  collected_at timestamptz [not null, default: `now()`]
+
+  Note: '[FR-F-06] "Không có dữ liệu" và "nguồn không hỗ trợ" là hai chuyện khác nhau. Gộp lại thành NULL sẽ khiến chẩn đoán tự tin nhầm.'
+}
+
+Table b_reasoning.rsn_hypotheses [headercolor: #6C3483] {
+  id uuid [pk]
+  incident_id uuid [not null, ref: > a_control.inc_incidents.id]
+  rank integer [not null]
+  statement text [not null]
+  confidence numeric [not null, note: '[FR-B-13] 0..1']
+  confidence_basis text [not null, note: '[FR-B-13] vì sao ra con số đó']
+  below_threshold boolean [not null, default: false, note: '[FR-B-15] dưới ngưỡng thì dừng, không sinh vá']
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (incident_id, rank) [unique]
+  }
+}
+
+Table b_reasoning.rsn_evidence [headercolor: #6C3483] {
+  id uuid [pk]
+  hypothesis_id uuid [not null, ref: > b_reasoning.rsn_hypotheses.id]
+  context_snapshot_id uuid [not null, ref: > b_reasoning.rsn_context_snapshots.id]
+  excerpt_ref text [not null, note: 'trỏ tới đúng dòng log / khoảng chỉ số']
+
+  Note: '[FR-B-12] "Không giả thuyết nào được trả về nếu thiếu ít nhất một trích dẫn bằng chứng cụ thể." Ràng buộc đó chỉ ép được nếu bằng chứng là BẢN GHI CÓ KHOÁ NGOẠI, không phải một cột văn bản.'
+}
+
+Table b_reasoning.rsn_steps [headercolor: #6C3483] {
+  id uuid [pk]
+  hypothesis_id uuid [not null, ref: > b_reasoning.rsn_hypotheses.id]
+  step_no integer [not null]
+  description text [not null]
+  referenced_incident_id uuid [ref: > a_control.inc_incidents.id, note: 'tiền lệ đã dùng']
+
+  indexes {
+    (hypothesis_id, step_no) [unique]
+  }
+
+  Note: '[FR-B-14] Chuỗi suy luận đọc được, không phải hộp đen.'
+}
+
+Table b_reasoning.rsn_masking_events [headercolor: #6C3483] {
+  id uuid [pk]
+  incident_id uuid [not null, ref: > a_control.inc_incidents.id]
+  detector text [not null]
+  category b_reasoning.masking_category [not null]
+  occurrences integer [not null]
+  occurred_at timestamptz [not null, default: `now()`]
+
+  Note: '[FR-B-09] Cố tình KHÔNG có cột nào chứa giá trị gốc, kể cả dạng băm. Chỉ được ghi số lượng và loại.'
+}
+
+// =============================================================================
+//  KHỐI C · PATCH & SANDBOX
+//  3 bảng · schema c_patch
+//
+//  Ít bảng nhất, rủi ro cao nhất: đây là nơi chạy mã chưa tin cậy.
+// =============================================================================
+
+// =============================================================================
+//  C.1 · pch_* — bản vá và kiểm chứng (3 bảng)
+// =============================================================================
+
+Enum c_patch.patch_type {
+  rollback_plan
+  config_change
+  code_change
+}
+
+Table c_patch.pch_patches [headercolor: #117864] {
+  id uuid [pk]
+  incident_id uuid [not null, ref: > a_control.inc_incidents.id]
+  hypothesis_id uuid [not null, ref: > b_reasoning.rsn_hypotheses.id, note: '[FR-C-04] mọi bản vá phải truy về một giả thuyết']
+  patch_type c_patch.patch_type [not null]
+  summary text [not null]
+  content_ref text [not null, note: 'diff / manifest ở object storage']
+  pull_request_url text [note: '[FR-C-14] luôn ở trạng thái nháp, không bao giờ tự merge']
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'patch_type phải nằm trong phạm vi mà incidents.permission_scope_id cho phép, và bị kiểm lại lần nữa ở khối D (FR-D-03).'
+}
+
+Table c_patch.pch_sandbox_runs [headercolor: #117864] {
+  id uuid [pk]
+  patch_id uuid [not null, ref: > c_patch.pch_patches.id]
+  attempt_no integer [not null, default: 1, note: '[FR-C-11]']
+  environment_ref text [not null]
+  isolation_verified boolean [not null, default: false, note: '[FR-C-06] không chạm được production']
+  started_at timestamptz [not null]
+  torn_down_at timestamptz [note: '[FR-C-12] dọn dẹp bắt buộc']
+
+  indexes {
+    (patch_id, attempt_no) [unique]
+  }
+}
+
+Table c_patch.pch_verifications [headercolor: #117864] {
+  id uuid [pk]
+  sandbox_run_id uuid [not null, unique, ref: - c_patch.pch_sandbox_runs.id]
+  reproduced_before_patch boolean [not null, note: '[FR-C-08] kịch bản PHẢI thất bại trước']
+  passed_after_patch boolean [not null, note: '[FR-C-08] và PHẢI thành công sau']
+  regression_passed boolean [not null, note: '[FR-C-09]']
+  log_ref text [not null, note: '[FR-C-10] log đầy đủ để người xem lại']
+  verified_at timestamptz [not null, default: `now()`]
+
+  Note: '[FR-C-08] Tiêu chí sắc nhất trong cả đặc tả. Hai boolean riêng biệt làm nó kiểm chứng được bằng một câu truy vấn: WHERE reproduced_before_patch AND passed_after_patch. Một cột "test_passed" duy nhất sẽ nuốt mất phân biệt "vá đúng chỗ" và "kịch bản vốn đã xanh".'
+}
+
+// =============================================================================
+//  KHỐI D · DEPLOYMENT & ROLLBACK PLANE
+//  6 bảng · schema d_deploy
+//
+//  Chốt chặn nằm ở dep_attestations: không có chứng thực phê duyệt hợp lệ
+//  thì D từ chối mọi lệnh, kể cả lệnh đến từ A.
+// =============================================================================
+
+// =============================================================================
+//  D.1 · dep_* — triển khai (6 bảng)
 //  Khối duy nhất được ghi vào production, nên schema thiên về khả năng
 //  DỪNG LẠI hơn là khả năng làm nhiều việc.
 // =============================================================================
 
-Enum deploy.rollback_trigger {
+Enum d_deploy.rollback_trigger {
   automatic
   manual
   kill_switch
 }
 
-Table deploy.attestations [headercolor: #922B21] {
+Table d_deploy.dep_attestations [headercolor: #922B21] {
   id uuid [pk]
-  approval_request_id uuid [not null, ref: > approval.approval_requests.id]
-  patch_id uuid [not null, ref: > patch.patches.id]
-  service_id uuid [not null, ref: > catalog.services.id]
+  approval_request_id uuid [not null, ref: > a_control.apr_requests.id]
+  patch_id uuid [not null, ref: > c_patch.pch_patches.id]
+  service_id uuid [not null, ref: > a_control.svc_services.id]
   nonce text [not null, unique, note: '[FR-D-02] dùng đúng một lần']
   signature bytea [not null, note: '[FR-D-01] ký bởi khối phê duyệt']
   issued_at timestamptz [not null, default: `now()`]
@@ -822,9 +872,9 @@ Table deploy.attestations [headercolor: #922B21] {
   Note: '[FR-D-01][FR-D-02] Khối D không tin bảng approval_requests — nó đòi một chứng thực có chữ ký. used_at đặt bằng UPDATE … WHERE used_at IS NULL, nên hai tiến trình cùng tiêu một chứng thực thì đúng một tiến trình thắng.'
 }
 
-Table deploy.deployments [headercolor: #922B21] {
+Table d_deploy.dep_deployments [headercolor: #922B21] {
   id uuid [pk]
-  attestation_id uuid [not null, unique, ref: - deploy.attestations.id]
+  attestation_id uuid [not null, unique, ref: - d_deploy.dep_attestations.id]
   idempotency_key text [not null, unique, note: '[FR-D-13] chặn gửi lại lệnh']
   strategy text [not null, note: 'merge_pr|config|rollback']
   status text [not null]
@@ -834,9 +884,9 @@ Table deploy.deployments [headercolor: #922B21] {
   Note: 'attestations.used_at và deployments.idempotency_key là hai cổng chặn trùng lặp ĐỘC LẬP: một cái chặn dùng lại chứng thực, một cái chặn gửi lại lệnh.'
 }
 
-Table deploy.deployment_stages [headercolor: #922B21] {
+Table d_deploy.dep_stages [headercolor: #922B21] {
   id uuid [pk]
-  deployment_id uuid [not null, ref: > deploy.deployments.id]
+  deployment_id uuid [not null, ref: > d_deploy.dep_deployments.id]
   step_no integer [not null]
   traffic_percent integer [not null, note: '[FR-D-08] canary theo mốc lưu lượng']
   entered_at timestamptz [not null]
@@ -848,9 +898,9 @@ Table deploy.deployment_stages [headercolor: #922B21] {
   }
 }
 
-Table deploy.stage_metrics [headercolor: #922B21] {
+Table d_deploy.dep_stage_metrics [headercolor: #922B21] {
   id uuid [pk]
-  deployment_stage_id uuid [not null, ref: > deploy.deployment_stages.id]
+  deployment_stage_id uuid [not null, ref: > d_deploy.dep_stages.id]
   metric_key text [not null]
   baseline_value numeric [not null, note: '[FR-D-09] mốc so sánh trước khi triển khai']
   observed_value numeric [not null]
@@ -860,9 +910,9 @@ Table deploy.stage_metrics [headercolor: #922B21] {
   Note: '[FR-D-09] Lưu cả baseline lẫn giá trị quan sát. So với ngưỡng tuyệt đối là không đủ — dịch vụ vốn đã chậm sẵn sẽ bị đánh giá sai.'
 }
 
-Table deploy.config_changes [headercolor: #922B21] {
+Table d_deploy.dep_config_changes [headercolor: #922B21] {
   id uuid [pk]
-  deployment_id uuid [not null, ref: > deploy.deployments.id]
+  deployment_id uuid [not null, ref: > d_deploy.dep_deployments.id]
   config_key text [not null]
   previous_value text [note: '[FR-D-06] điều kiện để hoàn tác được']
   new_value text [not null]
@@ -871,11 +921,11 @@ Table deploy.config_changes [headercolor: #922B21] {
   Note: '[FR-D-06] previous_value tồn tại vì mọi thay đổi cấu hình phải hoàn tác được. Không ghi lại giá trị cũ thì rollback chỉ là một lời hứa.'
 }
 
-Table deploy.rollbacks [headercolor: #922B21] {
+Table d_deploy.dep_rollbacks [headercolor: #922B21] {
   id uuid [pk]
-  deployment_id uuid [not null, ref: > deploy.deployments.id]
-  trigger deploy.rollback_trigger [not null]
-  requested_by uuid [ref: > iam.users.id, note: 'NULL nếu tự động']
+  deployment_id uuid [not null, ref: > d_deploy.dep_deployments.id]
+  trigger d_deploy.rollback_trigger [not null]
+  requested_by uuid [ref: > a_control.iam_users.id, note: 'NULL nếu tự động']
   reason text
   status text [not null]
   started_at timestamptz [not null, default: `now()`]
@@ -883,28 +933,36 @@ Table deploy.rollbacks [headercolor: #922B21] {
 }
 
 // =============================================================================
-//  9 · knowledge — kho tri thức (3 bảng)
+//  KHỐI E · KNOWLEDGE & DATA LAYER
+//  5 bảng · schema e_knowledge
+//
+//  Trí nhớ của hệ thống. aud_logs chỉ ghi thêm, ép ở quyền database chứ
+//  không ở quy ước — REVOKE UPDATE, DELETE (FR-E-12).
 // =============================================================================
 
-Table knowledge.knowledge_entries [headercolor: #1A5276] {
+// =============================================================================
+//  E.1 · kb_* — kho tri thức (3 bảng)
+// =============================================================================
+
+Table e_knowledge.kb_entries [headercolor: #1A5276] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  incident_id uuid [not null, ref: > incident.incidents.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  incident_id uuid [not null, ref: > a_control.inc_incidents.id]
   symptom_summary text [not null]
   root_cause_summary text [not null]
   resolution_summary text
   outcome_label text [not null, note: '[FR-E-09] resolved|misdiagnosed|inconclusive']
   disputed boolean [not null, default: false, note: '[FR-E-08] người dùng đánh dấu sai']
-  disputed_by uuid [ref: > iam.users.id]
+  disputed_by uuid [ref: > a_control.iam_users.id]
   disputed_at timestamptz
   created_at timestamptz [not null, default: `now()`]
 
   Note: '[FR-E-08] Bài học sai phải đánh dấu được, vì nó sẽ được truy hồi cho sự cố sau. Một kho tri thức không sửa được sẽ khuếch đại chẩn đoán sai theo thời gian.'
 }
 
-Table knowledge.knowledge_embeddings [headercolor: #1A5276] {
+Table e_knowledge.kb_embeddings [headercolor: #1A5276] {
   id uuid [pk]
-  knowledge_entry_id uuid [not null, ref: > knowledge.knowledge_entries.id]
+  knowledge_entry_id uuid [not null, ref: > e_knowledge.kb_entries.id]
   model_name text [not null]
   model_version text [not null, note: '[FR-E-10]']
   embedding vector [not null, note: 'pgvector']
@@ -917,39 +975,39 @@ Table knowledge.knowledge_embeddings [headercolor: #1A5276] {
   Note: '[FR-E-10] Biểu diễn ngữ nghĩa tách khỏi nội dung gốc, nên đổi mô hình nhúng là sinh lại chỉ mục — không mất dữ liệu và không phải chạy lại toàn bộ.'
 }
 
-Table knowledge.knowledge_reviews [headercolor: #1A5276] {
+Table e_knowledge.kb_reviews [headercolor: #1A5276] {
   id uuid [pk]
   kind text [not null, note: 'duplicate|conflict']
-  entry_a_id uuid [not null, ref: > knowledge.knowledge_entries.id]
-  entry_b_id uuid [not null, ref: > knowledge.knowledge_entries.id]
+  entry_a_id uuid [not null, ref: > e_knowledge.kb_entries.id]
+  entry_b_id uuid [not null, ref: > e_knowledge.kb_entries.id]
   detected_at timestamptz [not null, default: `now()`]
   resolved_at timestamptz
-  resolved_by uuid [ref: > iam.users.id]
+  resolved_by uuid [ref: > a_control.iam_users.id]
 
   Note: '[FR-E-11] Trùng lặp và mâu thuẫn đưa cho người quyết, hệ thống không tự gộp.'
 }
 
 // =============================================================================
-//  10 · audit — kiểm toán (2 bảng)
+//  E.2 · aud_* — kiểm toán (2 bảng)
 //  Chỉ ghi thêm, có xích băm. Ép ở QUYỀN, không ở quy ước:
 //
-//    REVOKE UPDATE, DELETE, TRUNCATE ON audit.audit_logs FROM autosre_app;
-//    GRANT  INSERT, SELECT               ON audit.audit_logs TO   autosre_app;
+//    REVOKE UPDATE, DELETE, TRUNCATE ON e_knowledge.aud_logs FROM autosre_app;
+//    GRANT  INSERT, SELECT               ON e_knowledge.aud_logs TO   autosre_app;
 // =============================================================================
 
-Table audit.audit_logs [headercolor: #424949] {
+Table e_knowledge.aud_logs [headercolor: #424949] {
   seq bigint [pk, increment, note: 'tăng đơn điệu, là mắt xích của chuỗi băm']
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  actor_type incident.actor_type [not null]
-  actor_user_id uuid [ref: > iam.users.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  actor_type a_control.actor_type [not null]
+  actor_user_id uuid [ref: > a_control.iam_users.id]
   action text [not null]
   target_type text [not null]
   target_id uuid
-  incident_id uuid [ref: > incident.incidents.id]
+  incident_id uuid [ref: > a_control.inc_incidents.id]
   payload jsonb
   prev_hash bytea [note: '[FR-E-13] băm của dòng seq-1']
   entry_hash bytea [not null]
-  archive_batch_id uuid [ref: > audit.audit_archive_batches.id]
+  archive_batch_id uuid [ref: > e_knowledge.aud_archive_batches.id]
   occurred_at timestamptz [not null, default: `now()`]
 
   indexes {
@@ -968,7 +1026,7 @@ Table audit.audit_logs [headercolor: #424949] {
   '''
 }
 
-Table audit.audit_archive_batches [headercolor: #424949] {
+Table e_knowledge.aud_archive_batches [headercolor: #424949] {
   id uuid [pk]
   from_seq bigint [not null]
   to_seq bigint [not null]
@@ -980,10 +1038,17 @@ Table audit.audit_archive_batches [headercolor: #424949] {
 }
 
 // =============================================================================
-//  11 · integration — tích hợp (6 bảng)
+//  KHỐI F · INTEGRATION LAYER
+//  6 bảng · schema f_integration
+//
+//  Cầu nối ra hệ thống ngoài. Không chứa quyết định nghiệp vụ nào (FR-F-20).
 // =============================================================================
 
-Enum integration.adapter_kind {
+// =============================================================================
+//  F.1 · int_* — tích hợp (6 bảng)
+// =============================================================================
+
+Enum f_integration.adapter_kind {
   monitoring
   logs
   metrics
@@ -994,9 +1059,9 @@ Enum integration.adapter_kind {
   deploy
 }
 
-Table integration.adapters [headercolor: #196F3D] {
+Table f_integration.int_adapters [headercolor: #196F3D] {
   id uuid [pk]
-  kind integration.adapter_kind [not null]
+  kind f_integration.adapter_kind [not null]
   provider text [not null, note: 'datadog|prometheus|github|gitlab|slack|…']
   version text [not null, note: '[FR-F-04] nhiều phiên bản cùng tồn tại']
   capabilities jsonb [not null, note: '[FR-F-03] adapter làm được gì']
@@ -1009,10 +1074,10 @@ Table integration.adapters [headercolor: #196F3D] {
   Note: '[FR-F-03] capabilities là cách yêu cầu này đạt tiêu chí của nó: tổ chức chưa có hệ thống tracing thì giao diện không hiện chức năng phụ thuộc tracing như thể nó đang chạy.'
 }
 
-Table integration.integrations [headercolor: #196F3D] {
+Table f_integration.int_integrations [headercolor: #196F3D] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  adapter_id uuid [not null, ref: > integration.adapters.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  adapter_id uuid [not null, ref: > f_integration.int_adapters.id]
   name text [not null]
   base_url text
   config jsonb [note: 'không chứa bí mật — bí mật ở bảng secrets']
@@ -1024,10 +1089,10 @@ Table integration.integrations [headercolor: #196F3D] {
   }
 }
 
-Table integration.secrets [headercolor: #196F3D] {
+Table f_integration.int_secrets [headercolor: #196F3D] {
   id uuid [pk]
-  organization_id uuid [not null, ref: > iam.organizations.id]
-  integration_id uuid [not null, ref: > integration.integrations.id]
+  organization_id uuid [not null, ref: > a_control.iam_orgs.id]
+  integration_id uuid [not null, ref: > f_integration.int_integrations.id]
   key text [not null]
   ciphertext bytea [not null, note: '[FR-E-18] không có đường đọc lại dạng rõ']
   key_version integer [not null, note: '[FR-F-10] xoay khoá']
@@ -1041,9 +1106,9 @@ Table integration.secrets [headercolor: #196F3D] {
   Note: '[FR-E-18][FR-A-45] Ứng dụng chỉ GHI và THAM CHIẾU; giải mã do một dịch vụ khoá riêng làm. Không có API nào trả về ciphertext đã giải, kể cả cho quản trị viên.'
 }
 
-Table integration.integration_health_checks [headercolor: #196F3D] {
+Table f_integration.int_health_checks [headercolor: #196F3D] {
   id uuid [pk]
-  integration_id uuid [not null, ref: > integration.integrations.id]
+  integration_id uuid [not null, ref: > f_integration.int_integrations.id]
   healthy boolean [not null]
   latency_ms integer
   error_message text [note: '[FR-A-46] hiện nguyên nhân, không chỉ "lỗi"']
@@ -1054,10 +1119,10 @@ Table integration.integration_health_checks [headercolor: #196F3D] {
   }
 }
 
-Table integration.external_calls [headercolor: #196F3D] {
+Table f_integration.int_external_calls [headercolor: #196F3D] {
   id uuid [pk]
-  integration_id uuid [not null, ref: > integration.integrations.id]
-  incident_id uuid [ref: > incident.incidents.id]
+  integration_id uuid [not null, ref: > f_integration.int_integrations.id]
+  incident_id uuid [ref: > a_control.inc_incidents.id]
   operation text [not null]
   duration_ms integer [not null]
   status_code integer [note: '[FR-F-19]']
@@ -1069,7 +1134,7 @@ Table integration.external_calls [headercolor: #196F3D] {
   }
 }
 
-Table integration.component_heartbeats [headercolor: #196F3D] {
+Table f_integration.int_heartbeats [headercolor: #196F3D] {
   id uuid [pk]
   block text [not null, note: 'B|C|D']
   instance_id text [not null]
@@ -1085,102 +1150,102 @@ Table integration.component_heartbeats [headercolor: #196F3D] {
 }
 
 // =============================================================================
-//  Nhóm bảng theo schema
+//  Nhóm bảng theo khối A–F
 // =============================================================================
 
-TableGroup "1 · iam — danh tính & truy cập" {
-  iam.organizations
-  iam.users
-  iam.identity_providers
-  iam.user_identities
-  iam.organization_members
-  iam.roles
-  iam.user_roles
-  iam.teams
-  iam.team_members
-  iam.sessions
-  iam.refresh_tokens
-  iam.login_attempts
+TableGroup "A.1 · iam_* — danh tính và truy cập (12 bảng)" {
+  a_control.iam_orgs
+  a_control.iam_users
+  a_control.iam_identity_providers
+  a_control.iam_user_identities
+  a_control.iam_org_members
+  a_control.iam_roles
+  a_control.iam_user_roles
+  a_control.iam_teams
+  a_control.iam_team_members
+  a_control.iam_sessions
+  a_control.iam_refresh_tokens
+  a_control.iam_login_attempts
 }
 
-TableGroup "2 · catalog — dịch vụ & sở hữu" {
-  catalog.services
-  catalog.service_data_sources
-  catalog.service_teams
-  catalog.oncall_schedules
-  catalog.oncall_shifts
+TableGroup "A.2 · svc_* — dịch vụ và sở hữu (5 bảng)" {
+  a_control.svc_services
+  a_control.svc_data_sources
+  a_control.svc_teams
+  a_control.svc_oncall_schedules
+  a_control.svc_oncall_shifts
 }
 
-TableGroup "3 · policy — chính sách & an toàn" {
-  policy.permission_scopes
-  policy.config_whitelist_keys
-  policy.threshold_sets
-  policy.threshold_values
-  policy.policy_rules
-  policy.policy_violations
-  policy.kill_switches
-  policy.freeze_windows
+TableGroup "A.3 · pol_* — chính sách và an toàn (8 bảng)" {
+  a_control.pol_permission_scopes
+  a_control.pol_config_whitelist
+  a_control.pol_threshold_sets
+  a_control.pol_threshold_values
+  a_control.pol_rules
+  a_control.pol_violations
+  a_control.pol_kill_switches
+  a_control.pol_freeze_windows
 }
 
-TableGroup "4 · incident — vòng đời sự cố" {
-  incident.ingest_endpoints
-  incident.alerts
-  incident.incidents
-  incident.incident_transitions
-  incident.pipeline_runs
-  incident.pipeline_steps
+TableGroup "A.4 · inc_* — vòng đời sự cố (6 bảng)" {
+  a_control.inc_ingest_endpoints
+  a_control.inc_alerts
+  a_control.inc_incidents
+  a_control.inc_transitions
+  a_control.inc_pipeline_runs
+  a_control.inc_pipeline_steps
 }
 
-TableGroup "5 · reasoning — chẩn đoán" {
-  reasoning.context_snapshots
-  reasoning.hypotheses
-  reasoning.hypothesis_evidence
-  reasoning.reasoning_steps
-  reasoning.masking_events
+TableGroup "A.5 · apr_* — phê duyệt (8 bảng)" {
+  a_control.apr_requests
+  a_control.apr_evidence_views
+  a_control.apr_rejection_reasons
+  a_control.apr_delegations
+  a_control.apr_escalation_policies
+  a_control.apr_escalation_steps
+  a_control.apr_escalations
+  a_control.apr_notifications
 }
 
-TableGroup "6 · patch — bản vá & kiểm chứng" {
-  patch.patches
-  patch.sandbox_runs
-  patch.verifications
+TableGroup "B.1 · rsn_* — chẩn đoán (5 bảng)" {
+  b_reasoning.rsn_context_snapshots
+  b_reasoning.rsn_hypotheses
+  b_reasoning.rsn_evidence
+  b_reasoning.rsn_steps
+  b_reasoning.rsn_masking_events
 }
 
-TableGroup "7 · approval — phê duyệt" {
-  approval.approval_requests
-  approval.evidence_views
-  approval.rejection_reasons
-  approval.approval_delegations
-  approval.escalation_policies
-  approval.escalation_steps
-  approval.escalations
-  approval.notifications
+TableGroup "C.1 · pch_* — bản vá và kiểm chứng (3 bảng)" {
+  c_patch.pch_patches
+  c_patch.pch_sandbox_runs
+  c_patch.pch_verifications
 }
 
-TableGroup "8 · deploy — triển khai" {
-  deploy.attestations
-  deploy.deployments
-  deploy.deployment_stages
-  deploy.stage_metrics
-  deploy.config_changes
-  deploy.rollbacks
+TableGroup "D.1 · dep_* — triển khai (6 bảng)" {
+  d_deploy.dep_attestations
+  d_deploy.dep_deployments
+  d_deploy.dep_stages
+  d_deploy.dep_stage_metrics
+  d_deploy.dep_config_changes
+  d_deploy.dep_rollbacks
 }
 
-TableGroup "9 · knowledge — kho tri thức" {
-  knowledge.knowledge_entries
-  knowledge.knowledge_embeddings
-  knowledge.knowledge_reviews
+TableGroup "E.1 · kb_* — kho tri thức (3 bảng)" {
+  e_knowledge.kb_entries
+  e_knowledge.kb_embeddings
+  e_knowledge.kb_reviews
 }
 
-TableGroup "10 · audit — kiểm toán" {
-  audit.audit_logs
-  audit.audit_archive_batches
+TableGroup "E.2 · aud_* — kiểm toán (2 bảng)" {
+  e_knowledge.aud_logs
+  e_knowledge.aud_archive_batches
 }
 
-TableGroup "11 · integration — tích hợp" {
-  integration.adapters
-  integration.integrations
-  integration.secrets
-  integration.integration_health_checks
-  integration.external_calls
-  integration.component_heartbeats
+TableGroup "F.1 · int_* — tích hợp (6 bảng)" {
+  f_integration.int_adapters
+  f_integration.int_integrations
+  f_integration.int_secrets
+  f_integration.int_health_checks
+  f_integration.int_external_calls
+  f_integration.int_heartbeats
 }

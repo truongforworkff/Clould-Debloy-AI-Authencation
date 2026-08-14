@@ -8,7 +8,7 @@ Thiết kế lại từ đầu, bám theo [`REQUIREMENTS.md`](REQUIREMENTS.md) (
 | --- | --- |
 | Phạm vi | Toàn bộ khối A–F |
 | Số bảng | 64 |
-| Số schema | 11 |
+| Số schema | 6 — mỗi khối chức năng một schema |
 | Cô lập tổ chức | Row Level Security, ép ở tầng dữ liệu |
 | Câu còn để ngỏ | 3 |
 
@@ -25,32 +25,47 @@ npx @dbml/cli dbml2sql --postgres docs/database.dbml -o schema.sql
 
 ## Tổng quan
 
-Mười một schema, nhóm thành năm tầng. Ranh giới schema đi theo ranh giới khối
-trong mục 8 của đặc tả, để sau này tách khối E thành dịch vụ dữ liệu riêng
-(FR-E-22) thì đường cắt đã có sẵn.
+Sáu schema, tương ứng một-một với sáu khối chức năng ở mục 8 của đặc tả. Ranh
+giới schema chính là đường cắt dịch vụ sau này, nên khi tách khối nào ra chạy
+riêng thì biên đã vạch sẵn — không phải sắp xếp lại bảng.
+
+| Schema | Khối | Bảng | Tiền tố tên bảng |
+| --- | --- | ---: | --- |
+| `a_control` | A · Control Panel | 39 | `iam_` `svc_` `pol_` `inc_` `apr_` |
+| `b_reasoning` | B · Core Reasoning | 5 | `rsn_` |
+| `c_patch` | C · Patch & Sandbox | 3 | `pch_` |
+| `d_deploy` | D · Deployment & Rollback | 6 | `dep_` |
+| `e_knowledge` | E · Knowledge & Data | 5 | `kb_` `aud_` |
+| `f_integration` | F · Integration | 6 | `int_` |
+
+Tên schema có tiền tố chữ cái để mọi công cụ — psql, dbdiagram, IDE — xếp chúng
+đúng thứ tự luồng A → F. Tên bảng mang tiền tố vùng nghiệp vụ, nên đọc tên bảng
+là biết ngay nó thuộc đâu, không cần tra lại sơ đồ.
 
 ```mermaid
 flowchart LR
-  subgraph ID["Danh tính & truy cập"]
-    iam[("iam · 12 bảng")]
+  subgraph A["a_control · 39 bảng"]
+    iam[("iam_* · 12")]
+    cat[("svc_* · 5")]
+    pol[("pol_* · 8")]
+    inc[("inc_* · 6")]
+    app[("apr_* · 8")]
   end
-  subgraph CP["Danh mục & chính sách"]
-    cat[("catalog · 5")]
-    pol[("policy · 8")]
+  subgraph B["b_reasoning · 5"]
+    rea[("rsn_*")]
   end
-  subgraph FL["Luồng sự cố"]
-    inc[("incident · 6")]
-    rea[("reasoning · 5")]
-    pat[("patch · 3")]
-    app[("approval · 8")]
-    dep[("deploy · 6")]
+  subgraph C["c_patch · 3"]
+    pat[("pch_*")]
   end
-  subgraph KA["Tri thức & kiểm toán"]
-    kno[("knowledge · 3")]
-    aud[("audit · 2")]
+  subgraph D["d_deploy · 6"]
+    dep[("dep_*")]
   end
-  subgraph IN["Tích hợp"]
-    int[("integration · 6")]
+  subgraph E["e_knowledge · 5"]
+    kno[("kb_* · 3")]
+    aud[("aud_* · 2")]
+  end
+  subgraph F["f_integration · 6"]
+    int[("int_*")]
   end
 
   iam --> cat
@@ -72,6 +87,10 @@ flowchart LR
 Nét liền là khoá ngoại theo hướng phụ thuộc. Nét đứt là quan hệ ghim phiên bản:
 sự cố giữ lại đúng bản chính sách đang hiệu lực lúc nó mở, không đọc bản hiện tại.
 
+Đọc sơ đồ theo một câu: sự cố vào ở `inc_*`, AI đoán ở `rsn_*`, vá ở `pch_*`,
+người duyệt ở `apr_*`, triển khai ở `dep_*`, đúc kết ở `kb_*` — mọi bước ghi
+vào `aud_*`.
+
 ---
 
 ## Bảy nguyên tắc chi phối toàn bộ schema
@@ -90,35 +109,35 @@ Mỗi nguyên tắc đến từ một yêu cầu cụ thể, không phải từ 
 
 ---
 
-## 1 · Schema `iam` — danh tính và truy cập
+## A.1 · `iam_*` — danh tính và truy cập
 
-Danh tính là dữ liệu toàn cục, không thuộc tổ chức nào — nên `users` **không**
-mang `organization_id`. Quan hệ với tổ chức nằm ở `organization_members`, vai trò
-cấp theo từng tổ chức qua `user_roles` (FR-A-04).
+Danh tính là dữ liệu toàn cục, không thuộc tổ chức nào — nên `iam_users` **không**
+mang `organization_id`. Quan hệ với tổ chức nằm ở `iam_org_members`, vai trò
+cấp theo từng tổ chức qua `iam_user_roles` (FR-A-04).
 
 ```mermaid
 erDiagram
-  ORGANIZATIONS ||--o{ ORGANIZATION_MEMBERS : "có thành viên"
-  ORGANIZATIONS ||--o{ IDENTITY_PROVIDERS : "cấu hình"
-  ORGANIZATIONS ||--o{ TEAMS : "sở hữu"
-  USERS ||--o{ ORGANIZATION_MEMBERS : "tham gia"
-  USERS ||--o{ USER_IDENTITIES : "liên kết"
-  USERS ||--o{ SESSIONS : "mở"
-  USERS ||--o{ USER_ROLES : "được cấp"
-  USERS ||--o{ TEAM_MEMBERS : "thuộc"
-  IDENTITY_PROVIDERS ||--o{ USER_IDENTITIES : "xác thực"
-  ROLES ||--o{ USER_ROLES : "định nghĩa"
-  TEAMS ||--o{ TEAM_MEMBERS : "gồm"
-  SESSIONS ||--o{ REFRESH_TOKENS : "phát hành"
-  REFRESH_TOKENS ||--o| REFRESH_TOKENS : "xoay vòng thành"
+  IAM_ORGS ||--o{ IAM_ORG_MEMBERS : "có thành viên"
+  IAM_ORGS ||--o{ IAM_IDENTITY_PROVIDERS : "cấu hình"
+  IAM_ORGS ||--o{ IAM_TEAMS : "sở hữu"
+  IAM_USERS ||--o{ IAM_ORG_MEMBERS : "tham gia"
+  IAM_USERS ||--o{ IAM_USER_IDENTITIES : "liên kết"
+  IAM_USERS ||--o{ IAM_SESSIONS : "mở"
+  IAM_USERS ||--o{ IAM_USER_ROLES : "được cấp"
+  IAM_USERS ||--o{ IAM_TEAM_MEMBERS : "thuộc"
+  IAM_IDENTITY_PROVIDERS ||--o{ IAM_USER_IDENTITIES : "xác thực"
+  IAM_ROLES ||--o{ IAM_USER_ROLES : "định nghĩa"
+  IAM_TEAMS ||--o{ IAM_TEAM_MEMBERS : "gồm"
+  IAM_SESSIONS ||--o{ IAM_REFRESH_TOKENS : "phát hành"
+  IAM_REFRESH_TOKENS ||--o| IAM_REFRESH_TOKENS : "xoay vòng thành"
 
-  ORGANIZATIONS {
+  IAM_ORGS {
     uuid id PK
     text name
     citext slug UK
     text status
   }
-  USERS {
+  IAM_USERS {
     uuid id PK
     citext email UK
     citext username UK
@@ -128,45 +147,45 @@ erDiagram
     timestamptz disabled_at
     timestamptz last_login_at
   }
-  IDENTITY_PROVIDERS {
+  IAM_IDENTITY_PROVIDERS {
     uuid id PK
     uuid organization_id FK
     text kind "oidc|saml"
     text issuer UK
     bool enabled
   }
-  USER_IDENTITIES {
+  IAM_USER_IDENTITIES {
     uuid id PK
     uuid user_id FK
     uuid identity_provider_id FK
     text subject "UK cùng provider"
   }
-  ORGANIZATION_MEMBERS {
+  IAM_ORG_MEMBERS {
     uuid organization_id PK
     uuid user_id PK
     timestamptz joined_at
   }
-  ROLES {
+  IAM_ROLES {
     uuid id PK
     text code UK "on_call_sre|developer|eng_manager|system_admin"
   }
-  USER_ROLES {
+  IAM_USER_ROLES {
     uuid organization_id PK
     uuid user_id PK
     uuid role_id PK
     uuid granted_by FK
     timestamptz revoked_at
   }
-  TEAMS {
+  IAM_TEAMS {
     uuid id PK
     uuid organization_id FK
     text name
   }
-  TEAM_MEMBERS {
+  IAM_TEAM_MEMBERS {
     uuid team_id PK
     uuid user_id PK
   }
-  SESSIONS {
+  IAM_SESSIONS {
     uuid id PK
     uuid user_id FK
     uuid organization_id FK "tổ chức đang thao tác"
@@ -175,14 +194,14 @@ erDiagram
     timestamptz absolute_expires_at
     timestamptz revoked_at
   }
-  REFRESH_TOKENS {
+  IAM_REFRESH_TOKENS {
     uuid id PK
     uuid session_id FK
     text token_hash UK "sha256, không lưu token thô"
     timestamptz used_at
     uuid replaced_by_id FK
   }
-  LOGIN_ATTEMPTS {
+  IAM_LOGIN_ATTEMPTS {
     uuid id PK
     citext email
     inet ip_address
@@ -194,7 +213,7 @@ erDiagram
 `refresh_tokens.replaced_by_id` tự trỏ vào chính bảng, tạo chuỗi xoay vòng. Khi
 một token đã tiêu bị dùng lại, lần theo chuỗi là biết toàn bộ phiên cần thu hồi.
 
-> **Thêm ngoài đặc tả — `login_attempts`.** Không phục vụ yêu cầu nào. Đặc tả
+> **Thêm ngoài đặc tả — `iam_login_attempts`.** Không phục vụ yêu cầu nào. Đặc tả
 > **không có** yêu cầu nào về giới hạn tần suất hay chống dò mật khẩu ở đăng
 > nhập, dù FR-F-14 lo rất kỹ chiều AutoSRE gọi ra ngoài. Với hệ thống có quyền
 > ghi vào production, tôi cho đây là thiếu sót của đặc tả. Không đồng ý thì bỏ
@@ -202,7 +221,7 @@ một token đã tiêu bị dùng lại, lần theo chuỗi là biết toàn b�
 
 ---
 
-## 2 · Schema `catalog` — dịch vụ và sở hữu
+## A.2 · `svc_*` — dịch vụ và sở hữu
 
 FR-A-09 đòi *"mỗi dịch vụ luôn xác định được ai là người duyệt hợp lệ tại một
 thời điểm bất kỳ"* — nên lịch trực phải là các ca có mốc thời gian, không phải
@@ -210,12 +229,12 @@ một danh sách người.
 
 ```mermaid
 erDiagram
-  SERVICES ||--o{ SERVICE_DATA_SOURCES : "khai báo"
-  SERVICES ||--o{ SERVICE_TEAMS : "được sở hữu bởi"
-  SERVICES ||--o{ ONCALL_SCHEDULES : "có lịch"
-  ONCALL_SCHEDULES ||--o{ ONCALL_SHIFTS : "chia ca"
+  SVC_SERVICES ||--o{ SVC_DATA_SOURCES : "khai báo"
+  SVC_SERVICES ||--o{ SVC_TEAMS : "được sở hữu bởi"
+  SVC_SERVICES ||--o{ SVC_ONCALL_SCHEDULES : "có lịch"
+  SVC_ONCALL_SCHEDULES ||--o{ SVC_ONCALL_SHIFTS : "chia ca"
 
-  SERVICES {
+  SVC_SERVICES {
     uuid id PK
     uuid organization_id FK
     text name
@@ -224,24 +243,24 @@ erDiagram
     bool autosre_enabled "FR-A-10"
     text mode "normal|shadow (FR-A-42)"
   }
-  SERVICE_DATA_SOURCES {
+  SVC_DATA_SOURCES {
     uuid id PK
     uuid service_id FK
     text source_kind "logs|metrics|traces|repo|cicd|chat"
     uuid integration_id FK
     bool required "FR-A-08"
   }
-  SERVICE_TEAMS {
+  SVC_TEAMS {
     uuid service_id PK
     uuid team_id PK
     text relation "owner|responder"
   }
-  ONCALL_SCHEDULES {
+  SVC_ONCALL_SCHEDULES {
     uuid id PK
     uuid service_id FK
     text timezone
   }
-  ONCALL_SHIFTS {
+  SVC_ONCALL_SHIFTS {
     uuid id PK
     uuid schedule_id FK
     uuid user_id FK
@@ -255,18 +274,18 @@ AutoSRE bị chặn nếu chưa khai báo tối thiểu nguồn log và kho mã 
 
 ---
 
-## 3 · Schema `policy` — chính sách và an toàn
+## A.3 · `pol_*` — chính sách và an toàn
 
 Phần nhiều ràng buộc nhất, vì nó giữ những thứ quyết định AI được phép làm gì.
 Mọi bảng ở đây đều có phiên bản.
 
 ```mermaid
 erDiagram
-  PERMISSION_SCOPES ||--o{ CONFIG_WHITELIST_KEYS : "cho phép sửa"
-  THRESHOLD_SETS ||--o{ THRESHOLD_VALUES : "chứa"
-  POLICY_RULES ||--o{ POLICY_VIOLATIONS : "bị vi phạm bởi"
+  POL_PERMISSION_SCOPES ||--o{ POL_CONFIG_WHITELIST : "cho phép sửa"
+  POL_THRESHOLD_SETS ||--o{ POL_THRESHOLD_VALUES : "chứa"
+  POL_RULES ||--o{ POL_VIOLATIONS : "bị vi phạm bởi"
 
-  PERMISSION_SCOPES {
+  POL_PERMISSION_SCOPES {
     uuid id PK
     uuid organization_id FK
     uuid service_id FK
@@ -276,12 +295,12 @@ erDiagram
     uuid changed_by FK
     text change_reason "FR-A-14"
   }
-  CONFIG_WHITELIST_KEYS {
+  POL_CONFIG_WHITELIST {
     uuid id PK
     uuid permission_scope_id FK
     text config_key "FR-A-12 mặc định rỗng"
   }
-  THRESHOLD_SETS {
+  POL_THRESHOLD_SETS {
     uuid id PK
     uuid organization_id FK
     uuid service_id FK "NULL = toàn tổ chức"
@@ -290,27 +309,27 @@ erDiagram
     uuid changed_by FK
     text change_reason
   }
-  THRESHOLD_VALUES {
+  POL_THRESHOLD_VALUES {
     uuid threshold_set_id PK
     text key PK "min_confidence|approval_deadline|…"
     numeric value
     numeric allowed_min "xem ghi chú"
     numeric allowed_max
   }
-  POLICY_RULES {
+  POL_RULES {
     uuid id PK
     uuid organization_id FK
     text code
     text expression
     bool enabled
   }
-  POLICY_VIOLATIONS {
+  POL_VIOLATIONS {
     uuid id PK
     uuid policy_rule_id FK
     uuid attempted_by FK
     jsonb attempted_payload
   }
-  KILL_SWITCHES {
+  POL_KILL_SWITCHES {
     uuid id PK
     uuid organization_id FK
     uuid service_id FK "NULL = toàn hệ thống"
@@ -318,7 +337,7 @@ erDiagram
     bool allows_rollback "xem ghi chú"
     uuid engaged_by FK
   }
-  FREEZE_WINDOWS {
+  POL_FREEZE_WINDOWS {
     uuid id PK
     uuid organization_id FK
     uuid service_id FK
@@ -345,7 +364,7 @@ erDiagram
 
 ---
 
-## 4 · Schema `incident` — vòng đời sự cố
+## A.4 · `inc_*` — vòng đời sự cố
 
 `alerts.dedup_key` có ràng buộc duy nhất theo tổ chức — đó là cách thực thi
 FR-A-23 ở tầng dữ liệu, không phải bằng một đoạn kiểm tra trong mã có thể bị bỏ
@@ -353,19 +372,19 @@ sót khi chạy nhiều tiến trình.
 
 ```mermaid
 erDiagram
-  INGEST_ENDPOINTS ||--o{ ALERTS : "nhận qua"
-  ALERTS }o--o| INCIDENTS : "gộp vào"
-  INCIDENTS ||--o{ INCIDENT_TRANSITIONS : "chuyển trạng thái"
-  INCIDENTS ||--o{ PIPELINE_RUNS : "chạy"
-  PIPELINE_RUNS ||--o{ PIPELINE_STEPS : "gồm bước"
+  INC_INGEST_ENDPOINTS ||--o{ INC_ALERTS : "nhận qua"
+  INC_ALERTS }o--o| INC_INCIDENTS : "gộp vào"
+  INC_INCIDENTS ||--o{ INC_TRANSITIONS : "chuyển trạng thái"
+  INC_INCIDENTS ||--o{ INC_PIPELINE_RUNS : "chạy"
+  INC_PIPELINE_RUNS ||--o{ INC_PIPELINE_STEPS : "gồm bước"
 
-  INGEST_ENDPOINTS {
+  INC_INGEST_ENDPOINTS {
     uuid id PK
     uuid organization_id FK
     text token_hash "FR-A-16"
     bool enabled
   }
-  ALERTS {
+  INC_ALERTS {
     uuid id PK
     uuid organization_id FK
     uuid ingest_endpoint_id FK
@@ -375,7 +394,7 @@ erDiagram
     bool accepted
     text rejection_reason "FR-A-07"
   }
-  INCIDENTS {
+  INC_INCIDENTS {
     uuid id PK
     uuid organization_id FK
     uuid service_id FK
@@ -388,7 +407,7 @@ erDiagram
     timestamptz opened_at
     timestamptz closed_at
   }
-  INCIDENT_TRANSITIONS {
+  INC_TRANSITIONS {
     uuid id PK
     uuid incident_id FK
     text from_status
@@ -397,14 +416,14 @@ erDiagram
     uuid actor_user_id FK
     timestamptz occurred_at
   }
-  PIPELINE_RUNS {
+  INC_PIPELINE_RUNS {
     uuid id PK
     uuid incident_id FK
     timestamptz cancel_requested_at "FR-A-21"
     uuid cancelled_by FK
     text outcome
   }
-  PIPELINE_STEPS {
+  INC_PIPELINE_STEPS {
     uuid id PK
     uuid pipeline_run_id FK
     text block "B|C|D"
@@ -418,122 +437,23 @@ tạo dòng mới với số lần thử tăng lên, hai lần chạy cùng tồ
 
 ---
 
-## 5 · Schema `reasoning` — chẩn đoán
+## A.5 · `apr_*` — phê duyệt
 
-`hypothesis_evidence` là bảng riêng chứ không phải một cột văn bản: FR-B-12 nói
-*"không giả thuyết nào được trả về nếu thiếu ít nhất một trích dẫn bằng chứng cụ
-thể"* — ràng buộc đó chỉ ép được nếu bằng chứng là bản ghi có khoá ngoại.
-
-```mermaid
-erDiagram
-  CONTEXT_SNAPSHOTS ||--o{ HYPOTHESIS_EVIDENCE : "được trích dẫn"
-  HYPOTHESES ||--|{ HYPOTHESIS_EVIDENCE : "bắt buộc có"
-  HYPOTHESES ||--o{ REASONING_STEPS : "ghi lại"
-
-  CONTEXT_SNAPSHOTS {
-    uuid id PK
-    uuid incident_id FK
-    text source_kind "logs|metrics|traces|repo"
-    text collection_status "present|empty|unsupported"
-    int record_count
-    timestamptz range_start
-    timestamptz range_end
-  }
-  HYPOTHESES {
-    uuid id PK
-    uuid incident_id FK
-    int rank
-    text statement
-    numeric confidence "FR-B-13"
-    text confidence_basis
-    bool below_threshold "FR-B-15"
-  }
-  HYPOTHESIS_EVIDENCE {
-    uuid id PK
-    uuid hypothesis_id FK
-    uuid context_snapshot_id FK
-    text excerpt_ref
-  }
-  REASONING_STEPS {
-    uuid id PK
-    uuid hypothesis_id FK
-    int step_no
-    text description
-    uuid referenced_incident_id FK "tiền lệ đã dùng"
-  }
-  MASKING_EVENTS {
-    uuid id PK
-    uuid incident_id FK
-    text detector
-    text category "secret|token|pii"
-    int occurrences "chỉ đếm, FR-B-09"
-  }
-```
-
-`masking_events` cố tình không có cột nào chứa giá trị gốc, kể cả dạng băm.
-FR-B-09 chỉ cho ghi số lượng và loại.
-
----
-
-## 6 · Schema `patch` — bản vá và kiểm chứng
-
-FR-C-08 có tiêu chí chấp nhận sắc nhất trong cả đặc tả: bản vá chỉ hợp lệ khi
-kịch bản kiểm thử **thất bại trước** và **thành công sau**. Hai boolean riêng
-biệt làm điều đó kiểm chứng được bằng một câu truy vấn.
-
-```mermaid
-erDiagram
-  PATCHES ||--o{ SANDBOX_RUNS : "kiểm chứng qua"
-  SANDBOX_RUNS ||--|| VERIFICATIONS : "cho kết quả"
-
-  PATCHES {
-    uuid id PK
-    uuid incident_id FK
-    uuid hypothesis_id FK "FR-C-04"
-    text patch_type "rollback_plan|config_change|code_change"
-    text content_ref
-    text pull_request_url "FR-C-14 luôn ở trạng thái nháp"
-  }
-  SANDBOX_RUNS {
-    uuid id PK
-    uuid patch_id FK
-    int attempt_no "FR-C-11"
-    text environment_ref
-    bool isolation_verified "FR-C-06"
-    timestamptz torn_down_at "FR-C-12"
-  }
-  VERIFICATIONS {
-    uuid id PK
-    uuid sandbox_run_id FK
-    bool reproduced_before_patch "FR-C-08"
-    bool passed_after_patch "FR-C-08"
-    bool regression_passed "FR-C-09"
-    text log_ref "FR-C-10"
-  }
-```
-
-`patches.patch_type` phải nằm trong phạm vi mà `incidents.permission_scope_id`
-cho phép, và bị kiểm lại lần nữa ở khối D (FR-D-03).
-
----
-
-## 7 · Schema `approval` — phê duyệt
-
-`evidence_views` là bảng khiến FR-A-25 thực thi được ở phía máy chủ. Nếu chỉ khoá
+`apr_evidence_views` là bảng khiến FR-A-25 thực thi được ở phía máy chủ. Nếu chỉ khoá
 nút Duyệt trên giao diện thì gọi thẳng API là xong; có bảng này thì tạo quyết
 định duyệt mà chưa có dòng xem bằng chứng tương ứng sẽ bị chặn.
 
 ```mermaid
 erDiagram
-  APPROVAL_REQUESTS ||--o{ EVIDENCE_VIEWS : "yêu cầu xem trước"
-  APPROVAL_REQUESTS ||--o{ ESCALATIONS : "leo thang"
-  APPROVAL_REQUESTS }o--o| REJECTION_REASONS : "từ chối vì"
-  APPROVAL_REQUESTS }o--o| APPROVAL_DELEGATIONS : "quyết theo uỷ quyền"
-  ESCALATION_POLICIES ||--o{ ESCALATION_STEPS : "gồm bước"
-  ESCALATION_STEPS ||--o{ ESCALATIONS : "kích hoạt"
-  APPROVAL_REQUESTS ||--o{ NOTIFICATIONS : "gửi"
+  APR_REQUESTS ||--o{ APR_EVIDENCE_VIEWS : "yêu cầu xem trước"
+  APR_REQUESTS ||--o{ APR_ESCALATIONS : "leo thang"
+  APR_REQUESTS }o--o| APR_REJECTION_REASONS : "từ chối vì"
+  APR_REQUESTS }o--o| APR_DELEGATIONS : "quyết theo uỷ quyền"
+  APR_ESCALATION_POLICIES ||--o{ APR_ESCALATION_STEPS : "gồm bước"
+  APR_ESCALATION_STEPS ||--o{ APR_ESCALATIONS : "kích hoạt"
+  APR_REQUESTS ||--o{ APR_NOTIFICATIONS : "gửi"
 
-  APPROVAL_REQUESTS {
+  APR_REQUESTS {
     uuid id PK
     uuid incident_id FK
     uuid patch_id FK
@@ -543,30 +463,30 @@ erDiagram
     uuid rejection_reason_id FK "FR-A-26"
     uuid delegation_id FK "FR-A-28"
   }
-  EVIDENCE_VIEWS {
+  APR_EVIDENCE_VIEWS {
     uuid id PK
     uuid approval_request_id FK
     uuid user_id FK
     text section "hypothesis|patch|verification"
     timestamptz viewed_at
   }
-  REJECTION_REASONS {
+  APR_REJECTION_REASONS {
     uuid id PK
     text code "wrong_diagnosis|wrong_patch|too_risky|handled_otherwise"
   }
-  APPROVAL_DELEGATIONS {
+  APR_DELEGATIONS {
     uuid id PK
     uuid delegator_user_id FK
     uuid delegate_user_id FK
     timestamptz starts_at
     timestamptz ends_at
   }
-  ESCALATION_POLICIES {
+  APR_ESCALATION_POLICIES {
     uuid id PK
     uuid organization_id FK
     uuid service_id FK
   }
-  ESCALATION_STEPS {
+  APR_ESCALATION_STEPS {
     uuid id PK
     uuid policy_id FK
     int step_no
@@ -574,13 +494,13 @@ erDiagram
     uuid target_team_id FK
     interval wait_for
   }
-  ESCALATIONS {
+  APR_ESCALATIONS {
     uuid id PK
     uuid approval_request_id FK
     uuid escalation_step_id FK
     timestamptz escalated_at
   }
-  NOTIFICATIONS {
+  APR_NOTIFICATIONS {
     uuid id PK
     uuid approval_request_id FK
     text channel "slack|email|sms"
@@ -597,7 +517,106 @@ erDiagram
 
 ---
 
-## 8 · Schema `deploy` — triển khai
+## B.1 · `rsn_*` — chẩn đoán
+
+`rsn_evidence` là bảng riêng chứ không phải một cột văn bản: FR-B-12 nói
+*"không giả thuyết nào được trả về nếu thiếu ít nhất một trích dẫn bằng chứng cụ
+thể"* — ràng buộc đó chỉ ép được nếu bằng chứng là bản ghi có khoá ngoại.
+
+```mermaid
+erDiagram
+  RSN_CONTEXT_SNAPSHOTS ||--o{ RSN_EVIDENCE : "được trích dẫn"
+  RSN_HYPOTHESES ||--|{ RSN_EVIDENCE : "bắt buộc có"
+  RSN_HYPOTHESES ||--o{ RSN_STEPS : "ghi lại"
+
+  RSN_CONTEXT_SNAPSHOTS {
+    uuid id PK
+    uuid incident_id FK
+    text source_kind "logs|metrics|traces|repo"
+    text collection_status "present|empty|unsupported"
+    int record_count
+    timestamptz range_start
+    timestamptz range_end
+  }
+  RSN_HYPOTHESES {
+    uuid id PK
+    uuid incident_id FK
+    int rank
+    text statement
+    numeric confidence "FR-B-13"
+    text confidence_basis
+    bool below_threshold "FR-B-15"
+  }
+  RSN_EVIDENCE {
+    uuid id PK
+    uuid hypothesis_id FK
+    uuid context_snapshot_id FK
+    text excerpt_ref
+  }
+  RSN_STEPS {
+    uuid id PK
+    uuid hypothesis_id FK
+    int step_no
+    text description
+    uuid referenced_incident_id FK "tiền lệ đã dùng"
+  }
+  RSN_MASKING_EVENTS {
+    uuid id PK
+    uuid incident_id FK
+    text detector
+    text category "secret|token|pii"
+    int occurrences "chỉ đếm, FR-B-09"
+  }
+```
+
+`rsn_masking_events` cố tình không có cột nào chứa giá trị gốc, kể cả dạng băm.
+FR-B-09 chỉ cho ghi số lượng và loại.
+
+---
+
+## C.1 · `pch_*` — bản vá và kiểm chứng
+
+FR-C-08 có tiêu chí chấp nhận sắc nhất trong cả đặc tả: bản vá chỉ hợp lệ khi
+kịch bản kiểm thử **thất bại trước** và **thành công sau**. Hai boolean riêng
+biệt làm điều đó kiểm chứng được bằng một câu truy vấn.
+
+```mermaid
+erDiagram
+  PCH_PATCHES ||--o{ PCH_SANDBOX_RUNS : "kiểm chứng qua"
+  PCH_SANDBOX_RUNS ||--|| PCH_VERIFICATIONS : "cho kết quả"
+
+  PCH_PATCHES {
+    uuid id PK
+    uuid incident_id FK
+    uuid hypothesis_id FK "FR-C-04"
+    text patch_type "rollback_plan|config_change|code_change"
+    text content_ref
+    text pull_request_url "FR-C-14 luôn ở trạng thái nháp"
+  }
+  PCH_SANDBOX_RUNS {
+    uuid id PK
+    uuid patch_id FK
+    int attempt_no "FR-C-11"
+    text environment_ref
+    bool isolation_verified "FR-C-06"
+    timestamptz torn_down_at "FR-C-12"
+  }
+  PCH_VERIFICATIONS {
+    uuid id PK
+    uuid sandbox_run_id FK
+    bool reproduced_before_patch "FR-C-08"
+    bool passed_after_patch "FR-C-08"
+    bool regression_passed "FR-C-09"
+    text log_ref "FR-C-10"
+  }
+```
+
+`patches.patch_type` phải nằm trong phạm vi mà `incidents.permission_scope_id`
+cho phép, và bị kiểm lại lần nữa ở khối D (FR-D-03).
+
+---
+
+## D.1 · `dep_*` — triển khai
 
 Khối duy nhất được ghi vào production, nên schema thiên về khả năng dừng lại hơn
 là khả năng làm nhiều việc. `config_changes.previous_value` tồn tại vì FR-D-06
@@ -605,13 +624,13 @@ là khả năng làm nhiều việc. `config_changes.previous_value` tồn tại
 
 ```mermaid
 erDiagram
-  ATTESTATIONS ||--o| DEPLOYMENTS : "cho phép đúng một lần"
-  DEPLOYMENTS ||--o{ DEPLOYMENT_STAGES : "chia mốc"
-  DEPLOYMENT_STAGES ||--o{ STAGE_METRICS : "đo"
-  DEPLOYMENTS ||--o{ CONFIG_CHANGES : "áp dụng"
-  DEPLOYMENTS ||--o{ ROLLBACKS : "hoàn tác bởi"
+  DEP_ATTESTATIONS ||--o| DEP_DEPLOYMENTS : "cho phép đúng một lần"
+  DEP_DEPLOYMENTS ||--o{ DEP_STAGES : "chia mốc"
+  DEP_STAGES ||--o{ DEP_STAGE_METRICS : "đo"
+  DEP_DEPLOYMENTS ||--o{ DEP_CONFIG_CHANGES : "áp dụng"
+  DEP_DEPLOYMENTS ||--o{ DEP_ROLLBACKS : "hoàn tác bởi"
 
-  ATTESTATIONS {
+  DEP_ATTESTATIONS {
     uuid id PK
     uuid approval_request_id FK
     uuid patch_id FK
@@ -620,21 +639,21 @@ erDiagram
     timestamptz expires_at
     timestamptz used_at "NULL = chưa tiêu"
   }
-  DEPLOYMENTS {
+  DEP_DEPLOYMENTS {
     uuid id PK
     uuid attestation_id FK
     text idempotency_key UK "FR-D-13"
     text strategy "merge_pr|config|rollback"
     text status
   }
-  DEPLOYMENT_STAGES {
+  DEP_STAGES {
     uuid id PK
     uuid deployment_id FK
     int traffic_percent "FR-D-08"
     timestamptz evaluated_at
     text decision "advance|hold|rollback"
   }
-  STAGE_METRICS {
+  DEP_STAGE_METRICS {
     uuid id PK
     uuid deployment_stage_id FK
     text metric_key
@@ -642,14 +661,14 @@ erDiagram
     numeric observed_value
     bool breached "FR-D-10"
   }
-  CONFIG_CHANGES {
+  DEP_CONFIG_CHANGES {
     uuid id PK
     uuid deployment_id FK
     text config_key
     text previous_value "FR-D-06"
     text new_value
   }
-  ROLLBACKS {
+  DEP_ROLLBACKS {
     uuid id PK
     uuid deployment_id FK
     text trigger "automatic|manual|kill_switch"
@@ -663,19 +682,19 @@ lặp độc lập: một cái chặn dùng lại chứng thực, một cái ch�
 
 ---
 
-## 9 · Schema `knowledge` và `audit`
+## E.1 · `kb_*` và `aud_*` — kho tri thức và kiểm toán
 
 Kho tri thức tách biểu diễn ngữ nghĩa ra bảng riêng, vì FR-E-10 đòi sinh lại chỉ
 mục khi đổi mô hình nhúng mà không mất dữ liệu gốc.
 
 ```mermaid
 erDiagram
-  KNOWLEDGE_ENTRIES ||--o{ KNOWLEDGE_EMBEDDINGS : "được nhúng"
-  KNOWLEDGE_ENTRIES ||--o{ KNOWLEDGE_REVIEWS : "bị đánh dấu"
-  AUDIT_LOGS ||--o| AUDIT_LOGS : "nối xích băm"
-  AUDIT_ARCHIVE_BATCHES ||--o{ AUDIT_LOGS : "lưu trữ lạnh"
+  KB_ENTRIES ||--o{ KB_EMBEDDINGS : "được nhúng"
+  KB_ENTRIES ||--o{ KB_REVIEWS : "bị đánh dấu"
+  AUD_LOGS ||--o| AUD_LOGS : "nối xích băm"
+  AUD_ARCHIVE_BATCHES ||--o{ AUD_LOGS : "lưu trữ lạnh"
 
-  KNOWLEDGE_ENTRIES {
+  KB_ENTRIES {
     uuid id PK
     uuid organization_id FK
     uuid incident_id FK
@@ -685,21 +704,21 @@ erDiagram
     bool disputed "FR-E-08"
     uuid disputed_by FK
   }
-  KNOWLEDGE_EMBEDDINGS {
+  KB_EMBEDDINGS {
     uuid id PK
     uuid knowledge_entry_id FK
     text model_name
     text model_version "FR-E-10"
     vector embedding
   }
-  KNOWLEDGE_REVIEWS {
+  KB_REVIEWS {
     uuid id PK
     text kind "duplicate|conflict"
     uuid entry_a_id FK
     uuid entry_b_id FK
     timestamptz resolved_at
   }
-  AUDIT_LOGS {
+  AUD_LOGS {
     bigint seq PK "tăng đơn điệu"
     uuid organization_id FK
     text actor_type "user|block|system"
@@ -713,7 +732,7 @@ erDiagram
     bytea entry_hash
     timestamptz occurred_at
   }
-  AUDIT_ARCHIVE_BATCHES {
+  AUD_ARCHIVE_BATCHES {
     uuid id PK
     bigint from_seq
     bigint to_seq
@@ -724,8 +743,8 @@ erDiagram
 ### Tính chỉ-ghi-thêm ép ở quyền, không ở quy ước
 
 ```sql
-REVOKE UPDATE, DELETE, TRUNCATE ON audit.audit_logs FROM autosre_app;
-GRANT  INSERT, SELECT                ON audit.audit_logs TO   autosre_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON e_knowledge.aud_logs FROM autosre_app;
+GRANT  INSERT, SELECT                ON e_knowledge.aud_logs TO   autosre_app;
 ```
 
 FR-E-12 nói *"không cho phép sửa hoặc xoá qua bất kỳ giao diện nào, kể cả bởi
@@ -734,7 +753,7 @@ chỉ có quyền ở tầng cơ sở dữ liệu mới thoả.
 
 ---
 
-## 10 · Schema `integration` — tích hợp
+## F.1 · `int_*` — tích hợp
 
 Bí mật kết nối nằm ở bảng riêng, mã hoá, và **không có đường đọc lại dạng rõ**
 (FR-E-18, FR-A-45). Ứng dụng chỉ ghi và tham chiếu; giải mã do một dịch vụ khoá
@@ -742,12 +761,12 @@ riêng làm.
 
 ```mermaid
 erDiagram
-  ADAPTERS ||--o{ INTEGRATIONS : "hiện thực"
-  INTEGRATIONS ||--o{ SECRETS : "cần"
-  INTEGRATIONS ||--o{ INTEGRATION_HEALTH_CHECKS : "kiểm tra"
-  INTEGRATIONS ||--o{ EXTERNAL_CALLS : "gọi qua"
+  INT_ADAPTERS ||--o{ INT_INTEGRATIONS : "hiện thực"
+  INT_INTEGRATIONS ||--o{ INT_SECRETS : "cần"
+  INT_INTEGRATIONS ||--o{ INT_HEALTH_CHECKS : "kiểm tra"
+  INT_INTEGRATIONS ||--o{ INT_EXTERNAL_CALLS : "gọi qua"
 
-  ADAPTERS {
+  INT_ADAPTERS {
     uuid id PK
     text kind "monitoring|logs|metrics|traces|repo|cicd|chat|deploy"
     text provider
@@ -755,7 +774,7 @@ erDiagram
     jsonb capabilities "FR-F-03"
     bool enabled "FR-F-02"
   }
-  INTEGRATIONS {
+  INT_INTEGRATIONS {
     uuid id PK
     uuid organization_id FK
     uuid adapter_id FK
@@ -763,7 +782,7 @@ erDiagram
     text base_url
     text status
   }
-  SECRETS {
+  INT_SECRETS {
     uuid id PK
     uuid organization_id FK
     uuid integration_id FK
@@ -772,14 +791,14 @@ erDiagram
     int key_version "FR-F-10"
     timestamptz rotated_at
   }
-  INTEGRATION_HEALTH_CHECKS {
+  INT_HEALTH_CHECKS {
     uuid id PK
     uuid integration_id FK
     bool healthy
     int latency_ms
     text error_message "FR-A-46"
   }
-  EXTERNAL_CALLS {
+  INT_EXTERNAL_CALLS {
     uuid id PK
     uuid integration_id FK
     uuid incident_id FK
@@ -787,7 +806,7 @@ erDiagram
     int duration_ms
     int status_code "FR-F-19"
   }
-  COMPONENT_HEARTBEATS {
+  INT_HEARTBEATS {
     uuid id PK
     text block "B|C|D"
     text instance_id
@@ -809,13 +828,13 @@ về sau rất đắt.
 
 ### 1 · Một người dùng thuộc một hay nhiều tổ chức?
 
-Schema hiện chọn **nhiều**: `users` không có `organization_id`, quan hệ nằm ở
-`organization_members`, và `sessions.organization_id` ghi tổ chức mà phiên đang
+Schema hiện chọn **nhiều**: `iam_users` không có `organization_id`, quan hệ nằm ở
+`iam_org_members`, và `sessions.organization_id` ghi tổ chức mà phiên đang
 thao tác. Đặc tả không nói gì, nhưng FR-A-04 cấp vai trò theo từng tổ chức nên
 mô hình nhiều-nhiều là cách đọc nhất quán nhất.
 
-Nếu thực tế mỗi người chỉ thuộc một tổ chức, bỏ `organization_members` và đưa
-`organization_id` vào `users` sẽ đơn giản hơn đáng kể — và đăng nhập không cần
+Nếu thực tế mỗi người chỉ thuộc một tổ chức, bỏ `iam_org_members` và đưa
+`organization_id` vào `iam_users` sẽ đơn giản hơn đáng kể — và đăng nhập không cần
 bước chọn tổ chức.
 
 ### 2 · Chế độ quan sát có cho tạo pull request nháp không?
@@ -838,7 +857,7 @@ Thiết kế dẫn xuất từ đặc tả AUTOSR4 v6.0 ngày 06/08/2026, 132 y�
 tả là nguồn sự thật; sơ đồ này phải được cập nhật khi nó đổi.
 
 Ba chỗ trong schema **không** đến từ yêu cầu nào và được đánh dấu tại chỗ: bảng
-`login_attempts`, hai cột `allowed_min`/`allowed_max` trong `threshold_values`,
+`iam_login_attempts`, hai cột `allowed_min`/`allowed_max` trong `pol_threshold_values`,
 và cột `kill_switches.allows_rollback`. Chúng có vì tôi cho rằng đặc tả thiếu,
 không phải vì đặc tả yêu cầu.
 
