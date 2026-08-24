@@ -1,0 +1,280 @@
+// =============================================================================
+//  Core Reasoning Engine — lược đồ CSDL (bản demo)
+//  Dán toàn bộ file này vào https://dbdiagram.io/d để xem sơ đồ.
+//
+//  Luồng chính mà lược đồ này mô tả:
+//    sự cố xảy ra
+//      -> tạo một lần chẩn đoán (diagnosis_run)
+//      -> thu thập log / metric / trace / lịch sử triển khai
+//      -> che dữ liệu nhạy cảm trước khi đưa ra ngoài
+//      -> tìm sự cố cũ tương tự
+//      -> sinh giả thuyết, mỗi giả thuyết kèm bằng chứng và mức tin cậy
+//      -> trả kết quả
+// =============================================================================
+
+Project core_reasoning_engine {
+  database_type: 'PostgreSQL'
+  Note: '''
+    Bản demo — 11 bảng.
+
+    Ý tưởng: hệ thống không đoán bừa. Mỗi giả thuyết nguyên nhân đều phải
+    trỏ ngược được về dữ liệu đã thu thập (hypothesis_evidence) và về các
+    bước lập luận đã dùng (reasoning_steps).
+  '''
+}
+
+// =============================================================================
+//  Enum
+// =============================================================================
+
+Enum severity {
+  low
+  medium
+  high
+  critical
+}
+
+Enum incident_status {
+  open
+  diagnosing
+  resolved
+  closed
+}
+
+Enum run_status {
+  queued
+  collecting
+  diagnosing
+  completed
+  failed
+}
+
+Enum source_kind {
+  logs
+  metrics
+  traces
+  deploy
+}
+
+Enum collection_status {
+  present     [note: 'có dữ liệu']
+  empty       [note: 'có truy vấn nhưng không có dữ liệu']
+  unsupported [note: 'dịch vụ chưa bật nguồn này']
+}
+
+Enum masking_category {
+  secret
+  token
+  pii
+}
+
+Enum diagnosis_outcome {
+  conclusive              [note: 'đủ tin cậy để kết luận']
+  insufficient_confidence [note: 'dưới ngưỡng — trả về tường minh, không phỏng đoán']
+  failed
+}
+
+// =============================================================================
+//  1 · Dịch vụ & sự cố
+// =============================================================================
+
+Table services {
+  id uuid [pk]
+  name text [not null, unique]
+  environment text [not null, note: 'production | staging | dev']
+  criticality severity [not null]
+  created_at timestamptz [not null, default: `now()`]
+}
+
+Table incidents {
+  id uuid [pk]
+  service_id uuid [not null, ref: > services.id]
+  title text [not null]
+  severity severity [not null]
+  status incident_status [not null, default: 'open']
+  started_at timestamptz [not null]
+  resolved_at timestamptz
+  confirmed_root_cause text [note: 'điền khi đóng sự cố — dùng làm tiền lệ cho lần sau']
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (service_id, started_at)
+  }
+
+  Note: 'Sự cố đã đóng và có confirmed_root_cause chính là "kho sự cố cũ" mà bảng similar_incidents tra vào.'
+}
+
+// =============================================================================
+//  2 · Một lần chẩn đoán
+// =============================================================================
+
+Table diagnosis_runs {
+  id uuid [pk]
+  incident_id uuid [not null, ref: > incidents.id]
+  status run_status [not null, default: 'queued']
+  window_start timestamptz [not null, note: 'khung thời gian quan sát']
+  window_end timestamptz [not null]
+  started_at timestamptz
+  finished_at timestamptz
+  failure_reason text
+
+  indexes {
+    (incident_id)
+    (status)
+  }
+
+  Note: 'Một sự cố có thể chẩn đoán lại nhiều lần — mỗi lần là một run riêng, không ghi đè lần trước.'
+}
+
+// =============================================================================
+//  3 · Dữ liệu thu thập được
+// =============================================================================
+
+Table context_snapshots {
+  id uuid [pk]
+  run_id uuid [not null, ref: > diagnosis_runs.id]
+  source_kind source_kind [not null]
+  collection_status collection_status [not null]
+  record_count integer
+  range_start timestamptz
+  range_end timestamptz
+  content_ref text [note: 'trỏ tới object storage — dữ liệu thô không nằm trong CSDL']
+  collected_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (run_id, source_kind) [unique]
+  }
+
+  Note: 'Ba trạng thái thu thập, không phải hai. "Không có dữ liệu" khác với "dịch vụ chưa bật nguồn này" — gộp cả hai thành NULL sẽ khiến bước chẩn đoán tự tin nhầm trên dữ liệu khuyết.'
+}
+
+Table deploy_events {
+  id uuid [pk]
+  run_id uuid [not null, ref: > diagnosis_runs.id]
+  service_id uuid [not null, ref: > services.id]
+  version_ref text [not null]
+  commit_sha text
+  is_rollback boolean [not null, default: false]
+  deployed_at timestamptz [not null]
+
+  indexes {
+    (run_id, deployed_at)
+  }
+
+  Note: 'Lịch sử triển khai trong khung thời gian sự cố. Đây là nguồn để đối chiếu "sự cố có trùng thời điểm với lần deploy nào không".'
+}
+
+Table masking_events {
+  id uuid [pk]
+  run_id uuid [not null, ref: > diagnosis_runs.id]
+  detector text [not null]
+  category masking_category [not null]
+  occurrences integer [not null]
+  occurred_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (run_id)
+  }
+
+  Note: 'Cố tình KHÔNG có cột nào chứa giá trị gốc — kể cả dạng băm hay rút gọn. Chỉ ghi số lượng và loại đã che.'
+}
+
+// =============================================================================
+//  4 · Suy luận
+// =============================================================================
+
+Table similar_incidents {
+  id uuid [pk]
+  run_id uuid [not null, ref: > diagnosis_runs.id]
+  matched_incident_id uuid [not null, ref: > incidents.id]
+  similarity numeric [not null, note: '0..1']
+  rank integer [not null]
+
+  indexes {
+    (run_id, rank) [unique]
+  }
+
+  Note: 'Sự cố cũ có triệu chứng tương đồng, sắp theo similarity giảm dần. Kho rỗng thì đơn giản là không có dòng nào.'
+}
+
+Table hypotheses {
+  id uuid [pk]
+  run_id uuid [not null, ref: > diagnosis_runs.id]
+  rank integer [not null]
+  statement text [not null, note: 'giả thuyết nguyên nhân gốc']
+  confidence numeric [not null, note: '0..1']
+  confidence_basis text [not null, note: 'vì sao ra con số đó']
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (run_id, rank) [unique]
+  }
+
+  Note: 'rank là duy nhất theo run để thứ hạng không nhập nhằng khi chấm độ chính xác top-1 / top-3.'
+}
+
+Table hypothesis_evidence {
+  id uuid [pk]
+  hypothesis_id uuid [not null, ref: > hypotheses.id]
+  context_snapshot_id uuid [not null, ref: > context_snapshots.id]
+  excerpt_ref text [not null, note: 'trỏ tới đúng dòng log / khoảng chỉ số / span cụ thể']
+
+  indexes {
+    (hypothesis_id)
+  }
+
+  Note: 'Bằng chứng là BẢN GHI CÓ KHOÁ NGOẠI chứ không phải một cột văn bản trong hypotheses. Nhờ vậy mới ép được luật "giả thuyết nào cũng phải có ít nhất một bằng chứng cụ thể".'
+}
+
+Table reasoning_steps {
+  id uuid [pk]
+  hypothesis_id uuid [not null, ref: > hypotheses.id]
+  step_no integer [not null]
+  description text [not null]
+  similar_incident_id uuid [ref: > similar_incidents.id, note: 'bước này có dựa trên tiền lệ nào không']
+
+  indexes {
+    (hypothesis_id, step_no) [unique]
+  }
+
+  Note: 'Chuỗi suy luận để người đọc kiểm chứng lại — là dữ liệu hiển thị được, không phải nhật ký gỡ lỗi.'
+}
+
+Table diagnosis_results {
+  id uuid [pk]
+  run_id uuid [not null, unique, ref: - diagnosis_runs.id]
+  outcome diagnosis_outcome [not null]
+  top_hypothesis_id uuid [ref: > hypotheses.id]
+  insufficient_reason text [note: 'điền khi outcome = insufficient_confidence']
+  min_confidence_applied numeric [note: 'ngưỡng đang áp dụng lúc chạy']
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'outcome là enum riêng chứ không suy ra từ confidence < ngưỡng: ngưỡng có thể đổi về sau, còn kết luận đã đưa ra thì không đổi theo.'
+}
+
+// =============================================================================
+//  Nhóm hiển thị
+// =============================================================================
+
+TableGroup "1 · Dịch vụ & sự cố" {
+  services
+  incidents
+}
+
+TableGroup "2 · Một lần chẩn đoán" {
+  diagnosis_runs
+}
+
+TableGroup "3 · Dữ liệu thu thập" {
+  context_snapshots
+  deploy_events
+  masking_events
+}
+
+TableGroup "4 · Suy luận" {
+  similar_incidents
+  hypotheses
+  hypothesis_evidence
+  reasoning_steps
+  diagnosis_results
+}
