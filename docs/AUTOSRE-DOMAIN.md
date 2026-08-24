@@ -6,32 +6,46 @@
 
 ## 1. Domain của hệ thống — AutoSRE làm gì, không làm gì
 
-### 1.1. AutoSRE KHÔNG phải PaaS/hosting
+> **Sửa ngày 24/08/2026.** Mục 1.1 trước đây khẳng định AutoSRE *không* phải PaaS. Điều đó đã được chốt lại: **phạm vi hệ thống là deployment → maintain**, tức nền tảng có nhận app của user và đưa lên chạy. Phần dưới viết lại theo quyết định này. Các doc khác chưa được cập nhật theo — xem mục 6.
 
-AutoSRE không phải nơi user deploy/host app lên. Đây là hiểu nhầm ban đầu đã sửa. AutoSRE **không** cần:
-- Git server nội bộ để user push code vào
-- Buildpack/Procfile để tự build và chạy app
-- Hạ tầng chạy app 24/7
+### 1.1. Phạm vi = deployment → maintain
 
-### 1.2. AutoSRE là 1 lớp quan sát + suy luận + đề xuất, gắn vào hệ thống production đã tồn tại sẵn
+AutoSRE là nền tảng user mang ứng dụng đến, nền tảng đưa lên chạy rồi **duy trì** nó: quan sát, chẩn đoán khi có sự cố, đề xuất và thực thi khắc phục.
 
-Theo đúng ý tưởng gốc (mục 1.2, 1.4), AutoSRE đọc và xử lý 5 nguồn dữ liệu — **không tạo ra, không host** — mà đọc từ hệ thống production của user đã chạy sẵn ở đâu đó (K8s của user, cloud của user...):
+Nghĩa là ba hạng mục dưới đây **nằm trong phạm vi**, không phải nằm ngoài như bản trước viết:
 
-| # | Nguồn dữ liệu | AutoSRE có host không |
+| Hạng mục | Vì sao bắt buộc |
+|---|---|
+| Nơi nhận mã nguồn của user | Không có thì không có gì để build |
+| Cơ chế build (buildpack/Dockerfile) | Biến mã nguồn thành thứ chạy được |
+| Hạ tầng chạy app 24/7 | "Maintain" chỉ có nghĩa khi app đang chạy trên hạ tầng mình quản |
+
+Đây là khối lượng công việc lớn và **chưa có yêu cầu nào mô tả** trong `REQUIREMENTS.md` hiện tại (xem mục 6).
+
+### 1.2. Năm nguồn dữ liệu — sau khi tự host thì phần lớn là nội sinh
+
+Bản trước ghi cả 5 nguồn đều "chỉ đọc, không host". Khi nền tảng tự chạy app thì bảng này đổi:
+
+| # | Nguồn dữ liệu | Ai tạo ra |
 |---|---|---|
-| 1 | Log | Không — chỉ đọc |
-| 2 | Metric | Không — chỉ đọc |
-| 3 | Trace | Không — chỉ đọc |
-| 4 | Mã nguồn (repo) | Không — chỉ đọc + đề xuất PR |
-| 5 | Lịch sử triển khai (CI/CD) | Không — chỉ đọc |
+| 1 | Log | **Nền tảng tự sinh** — app chạy trên hạ tầng mình |
+| 2 | Metric | **Nền tảng tự sinh** |
+| 3 | Trace | **Nền tảng tự sinh** (nếu app có instrument) |
+| 4 | Mã nguồn (repo) | Đọc từ repo của user + đề xuất PR |
+| 5 | Lịch sử triển khai | **Nền tảng tự sinh** — chính mình deploy nên chính mình biết |
 
-### 1.3. Domain chính = Root Cause Analysis (RCA) có bằng chứng, không phải "executor"
+Nguồn 5 là thay đổi đáng giá nhất: trước đây phải đi xin từ CI/CD của user và **không có bộ dữ liệu công khai nào** để test (xem `AUTOSRE-TEST-INPUT.md` mục 6). Nay deploy event là dữ liệu nội sinh, nên FR-B-05 từ chỗ "không test được" thành "test được bằng chính hệ thống".
 
-Đọc lại đúng câu chữ ý tưởng gốc: "tự đọc log, metric, trace, tự đối chiếu với **kho sự cố cũ**, tự đưa ra **giả thuyết nguyên nhân**". Đây là 3 động từ cốt lõi — không có động từ "thực thi hành động" ở lõi domain.
+### 1.3. Lõi khác biệt vẫn là RCA có bằng chứng
 
-**Lý do quan trọng:** nếu Core chỉ dừng ở "match pattern đã biết → gọi hành động có sẵn (restart/scale/rollback)", AutoSRE đang làm lại việc Kubernetes/AWS CodeDeploy đã làm miễn phí, sẵn có, không cần AI. Domain thật sự khác biệt (và khó, nên có giá trị) là:
-1. **Correlate nhiều tín hiệu rời rạc thành 1 giả thuyết nguyên nhân** — việc hạ tầng cloud không tự làm được (chúng chỉ phản ứng theo 1 metric đơn lẻ)
+Phạm vi là deploy → maintain, nhưng **giá trị khác biệt nằm ở bước chẩn đoán**, không nằm ở bước deploy.
+
+Lý do giữ nguyên như bản trước, và giờ còn đúng hơn: phần deploy/host là thứ Heroku, Render, Fly.io đã làm tốt và làm lâu rồi. Nếu Core chỉ dừng ở "match pattern đã biết → gọi hành động có sẵn (restart/scale/rollback)" thì AutoSRE đang làm lại việc Kubernetes/AWS CodeDeploy đã làm miễn phí. Hai năng lực thật sự khác biệt:
+
+1. **Correlate nhiều tín hiệu rời rạc thành 1 giả thuyết nguyên nhân** — hạ tầng cloud không tự làm được, chúng chỉ phản ứng theo 1 metric đơn lẻ
 2. **Xử lý case KHÔNG khớp pattern nào có sẵn** — đây là lúc cần suy luận thật, không phải bảng tra cứu
+
+Hệ quả về ưu tiên: phần deploy/host là **điều kiện cần**, làm cho đủ dùng và đúng chuẩn có sẵn; đừng dồn phần lớn công sức vào đó, vì nó không phải chỗ tạo ra khác biệt.
 
 ---
 
@@ -84,7 +98,7 @@ Kết hợp toàn bộ: tự chẩn đoán → tự sinh PR → tự chứng min
 
 ### Harness đổi tiêu chí đánh giá theo domain (không phải "hành động đúng" mà là "chẩn đoán đúng")
 
-Vì domain là RCA (giai đoạn 1), harness dùng để đo AutoSRE có đoán đúng nguyên nhân đã biết trước (do chính harness tạo ra) hay không — không đo "có tự sửa đúng không".
+Vì lõi khác biệt là RCA (giai đoạn 1), harness dùng để đo AutoSRE có đoán đúng nguyên nhân đã biết trước (do chính harness tạo ra) hay không — không đo "có tự sửa đúng không".
 
 **Ví dụ 1 test case:**
 ```
@@ -103,18 +117,31 @@ BƯỚC 4 — So sánh: AutoSRE trả lời đúng "memory exhaustion" → tính
 
 ## 4. Nguồn input theo từng giai đoạn
 
-### Giai đoạn 1 (RCA) — input hiện có, đã research đầy đủ
+### Giai đoạn 1 (RCA) — input, đã kiểm chứng
 
-| Loại lỗi | Harness/nguồn |
+Chi tiết đầy đủ ở `AUTOSRE-TEST-INPUT.md`. Tóm tắt:
+
+**a) Bộ dữ liệu đã ghi sẵn, có ground truth — dùng được ngay, không cần dựng cụm:**
+
+| Bộ | Phủ loại lỗi | Ghi chú |
+|---|---|---|
+| **Nezha** (`IntelligentDDS/Nezha`) | cpu_contention, cpu_consumed, network_delay, exception, return | 101 case, MIT, `git clone` là có; có pha không lỗi làm đường cơ sở |
+| **RCAEval** (`phamquiluan/RCAEval`) | cpu, mem, disk, delay, loss, socket + lỗi mức code | 735 case; cần Zenodo hoặc HuggingFace |
+| **OpenRCA** (`microsoft/OpenRCA`) | sự cố hệ thống doanh nghiệp thật | 335 case, ~68GB; để cuối, rất khó |
+
+**b) Harness tự dựng — chỉ dùng cho phần (a) không phủ:**
+
+| Loại lỗi | Harness |
 |---|---|
-| Lỗi ứng dụng (500, crash) | `podinfo` (`github.com/stefanprodan/podinfo`) — `/fault_injection/enable` |
-| Lỗi có target chọn lọc theo user/header | Istio Bookinfo (`github.com/istio/istio/samples/bookinfo`) |
-| Cascading failure (nhiều service phụ thuộc) | Google Online Boutique (`github.com/GoogleCloudPlatform/microservices-demo`) |
-| Memory/CPU | `stress-ng` (`polinux/stress-ng`), `k8s-pod-cpu-stressor` |
-| Network (latency, partition, packet loss) | Toxiproxy (`Shopify/toxiproxy`), Chaos Mesh NetworkChaos |
-| DNS, clock skew, kernel, pod-kill | Chaos Mesh (`chaos-mesh/chaos-mesh`) — DNSChaos, TimeChaos, KernelChaos, PodChaos |
-| Deploy-triggered failure (correlate với deploy event) | Pattern `nginx` bad-image-tag + `kubectl rollout undo`; case thật tham chiếu: Azure Front Door Oct 2025 PIR |
-| Dataset quy mô lớn, có ground truth sẵn | Alibaba Cluster Trace Dataset V2, AIOps Challenge 2023, NetMan AIOps datasets (Sougo/eBay/Tencent/Suning/China Mobile Zhejiang) |
+| Lỗi ứng dụng (500, crash) | `podinfo` (`stefanprodan/podinfo`) — `/fault_injection/enable` |
+| Lỗi target chọn lọc theo user/header | Istio Bookinfo (`istio/istio/samples/bookinfo`) |
+| Cascading failure | Google Online Boutique (`GoogleCloudPlatform/microservices-demo`) |
+| DNS, clock skew, kernel, pod-kill | Chaos Mesh — DNSChaos, TimeChaos, KernelChaos, PodChaos |
+| Network partition, packet loss | Toxiproxy (`Shopify/toxiproxy`), Chaos Mesh NetworkChaos |
+
+**c) Deploy-triggered failure — nay là dữ liệu nội sinh.** Trước đây đây là chỗ thiếu hụt lớn nhất: không bộ công khai nào gắn deploy event với sự cố kèm ground truth. Sau khi chốt phạm vi PaaS (mục 1.1), nền tảng tự deploy nên tự biết deploy nào gây ra sự cố — ground truth có sẵn, không phải đi xin.
+
+> **Đã bỏ khỏi bảng:** *Alibaba Cluster Trace Dataset V2*. Kiểm chứng trực tiếp README của `alibaba/clusterdata`: chương trình chính thức (v2017, v2018, gpu-v2020, microservices-v2021, microarchitecture-v2022, gpu-v2023, gpu-v2025/2026, v2026-GenAI) là dữ liệu workload và scheduling, **không bộ nào có nhãn nguyên nhân gốc**. *AIOps Challenge 2023* và *NetMan AIOps datasets* vẫn là ứng viên hợp lệ nhưng chưa kiểm chứng được khả năng truy cập.
 
 ### Giai đoạn 3 (code-fix) — input dự kiến, CHƯA dùng ở giai đoạn hiện tại
 
@@ -124,18 +151,44 @@ BƯỚC 4 — So sánh: AutoSRE trả lời đúng "memory exhaustion" → tính
 
 ---
 
-## 5. Ranh giới quyền hạn — áp dụng cho MỌI giai đoạn, không có ngoại lệ
+## 5. Ranh giới quyền hạn — sau khi chốt PaaS phải tách làm hai
 
-**AutoSRE chỉ có tối đa 2 quyền: đọc (log/metric/trace/code) và đề xuất (action/PR).**
+Bản trước viết gọn: *"AutoSRE chỉ có tối đa 2 quyền: đọc và đề xuất."* Câu đó nay không còn đủ, vì khi nền tảng tự deploy app thì theo định nghĩa nó **có** quyền ghi lên runtime. Phải tách rõ hai đường:
 
-Quyền **thực thi** (merge PR, restart, scale, rollback) luôn đi qua `approval_grants` (đã spike ở tầng DB, dùng 1 lần, không tái sử dụng) — áp dụng cho cả auto-remediation (giai đoạn 2) và code-fix (giai đoạn 3), không có auto-approve kể cả trường hợp khẩn cấp.
+| Đường | Ai kích hoạt | Quyền |
+|---|---|---|
+| **Đường vận hành thường** | User chủ động (push code, bấm deploy, scale) | Nền tảng thực thi bình thường — đây là chức năng PaaS |
+| **Đường AI khắc phục sự cố** | Core tự đề xuất sau khi chẩn đoán | **Chỉ đọc + đề xuất.** Mọi hành động ghi phải qua `approval_grants` |
+
+Ranh giới cốt lõi không đổi và không có ngoại lệ: **AI không bao giờ tự ý thay đổi production, kể cả trường hợp khẩn cấp, kể cả khi rất tự tin.** `approval_grants` dùng 1 lần, không tái sử dụng — áp cho cả auto-remediation (giai đoạn 2) và code-fix (giai đoạn 3). AutoSRE không bao giờ tự merge PR.
+
+Điểm dễ nhầm cần canh khi hiện thực: user bấm deploy là đường 1, AI đề xuất rollback là đường 2. Cùng chạm vào runtime nhưng phải đi qua hai cơ chế kiểm soát khác nhau.
 
 ---
 
-## 6. Việc cần làm tiếp — chưa có trong hội thoại này, cần research riêng
+## 6. Hệ quả của quyết định PaaS — các doc khác chưa theo kịp
 
+Quyết định ở mục 1.1 làm lộ ra khoảng trống trong hai tài liệu còn lại. Ghi ra đây để không quên, chưa sửa:
+
+**`REQUIREMENTS.md` thiếu hẳn một khối.** 132 yêu cầu chia 6 khối A–F, không khối nào nhận mã nguồn, build, và chạy app:
+- FR-A-07/A-08 chỉ *đăng ký* dịch vụ vào phạm vi giám sát và *liên kết* tới repo, pipeline CI/CD, nguồn log/metric/trace **đã có sẵn** — tức giả định app chạy ở nơi khác
+- Khối D tuy tên "Deployment & Rollback Plane" nhưng 14 yêu cầu đều là triển khai **bản vá đã được duyệt** trong một sự cố, không phải deploy ứng dụng của user
+
+→ Cần thêm một khối mới (tạm gọi **G — Build & Runtime Plane**): tiếp nhận mã nguồn, build, chạy, scale, quản lý vòng đời app và release.
+
+**`DATABASE-DESIGN.md` thiếu schema tương ứng.** 10 schema hiện có (iam, catalog, policy, incident, reasoning, patch, approval, deploy, knowledge, audit, integration) không có chỗ cho artifact build, image, release, runtime instance. Schema `catalog` là "dịch vụ và sở hữu", không phải app do nền tảng chạy.
+
+**Ước lượng quy mô.** Phần build + runtime là hạ tầng, không phải tính năng — và nó cạnh tranh trực tiếp với Heroku/Render/Fly.io. Theo mục 1.3, đây là điều kiện cần chứ không phải chỗ tạo khác biệt, nên cân nhắc dựng trên nền có sẵn (K8s + buildpack có sẵn) thay vì tự viết từ đầu.
+
+---
+
+## 7. Việc cần làm tiếp — chưa research
+
+- [ ] **Khối G — Build & Runtime Plane**: viết yêu cầu chức năng, chưa tồn tại (mục 6)
+- [ ] **Schema build/release/runtime** cho `DATABASE-DESIGN.md` (mục 6)
+- [ ] Chốt: giai đoạn 1 có bao gồm bước đối chiếu kho sự cố cũ không? Mục 1.3 liệt kê đây là 1 trong 3 động từ cốt lõi, nhưng phần mô tả giai đoạn 1 ở mục 2 lại không có bước này. Câu trả lời quyết định cách chia tập test.
 - [ ] UX duyệt qua Slack (1 thao tác) — mô tả trong ý tưởng gốc mục 1.3, chưa thiết kế
-- [ ] Knowledge & Data Layer — cách lưu và truy vấn "kho sự cố cũ" (pgvector), điều kiện tiên quyết cho bước "match" ở giai đoạn 1, chưa spike
-- [ ] Che dữ liệu nhạy cảm (token, dữ liệu khách hàng) trong log trước khi đưa vào model — nêu trong ý tưởng gốc mục 1.4, chưa bàn
+- [ ] Knowledge & Data Layer — cách lưu và truy vấn "kho sự cố cũ" (pgvector), chưa spike
+- [ ] Che dữ liệu nhạy cảm (token, dữ liệu khách hàng) trong log trước khi đưa vào model — chưa bàn
 - [ ] DORA metrics, % sự cố AI xử lý tự động — cho persona Quản lý kỹ thuật, chưa bàn
-- [ ] Cơ chế phân cấp quyền AI (chỉ đọc / được rollback / được sửa config) — cho persona Quản trị hệ thống, cần map cụ thể vào `approval_grants`
+- [ ] Cơ chế phân cấp quyền AI — đã có sẵn trong `REQUIREMENTS.md` dưới dạng Tier 1–4 (FR-A-11); cần map giai đoạn 1/2/3 của mục 2 vào Tier tương ứng thay vì thiết kế lại
