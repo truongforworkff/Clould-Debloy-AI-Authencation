@@ -1,0 +1,639 @@
+<title>Luồng dữ liệu AutoSRE</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700&family=Be+Vietnam+Pro:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+
+<style>
+  :root{
+    --ground:#EDF1F4;
+    --surface:#FFFFFF;
+    --surface-2:#F5F8FA;
+    --ink:#13202B;
+    --muted:#586873;
+    --faint:#8595A1;
+    --line:#C4D0D9;
+    --line-soft:#DDE5EA;
+    --auto:#0E6B61;
+    --auto-soft:#E0F0EE;
+    --gate:#8A5300;
+    --gate-soft:#F6EBD8;
+    --shadow:0 1px 2px rgba(19,32,43,.06),0 8px 24px rgba(19,32,43,.06);
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --ground:#0D1318;
+      --surface:#151E25;
+      --surface-2:#1B252D;
+      --ink:#E3EAEF;
+      --muted:#96A5B0;
+      --faint:#71828E;
+      --line:#2C3A45;
+      --line-soft:#232F38;
+      --auto:#5CCBBB;
+      --auto-soft:#123029;
+      --gate:#E0A63C;
+      --gate-soft:#2E2412;
+      --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.3);
+    }
+  }
+  :root[data-theme="dark"]{
+    --ground:#0D1318;
+    --surface:#151E25;
+    --surface-2:#1B252D;
+    --ink:#E3EAEF;
+    --muted:#96A5B0;
+    --faint:#71828E;
+    --line:#2C3A45;
+    --line-soft:#232F38;
+    --auto:#5CCBBB;
+    --auto-soft:#123029;
+    --gate:#E0A63C;
+    --gate-soft:#2E2412;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.3);
+  }
+
+  *{box-sizing:border-box}
+  body{
+    background:var(--ground);
+    color:var(--ink);
+    font-family:"Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",sans-serif;
+    font-size:16px;line-height:1.65;
+    margin:0;padding:0 20px 100px;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto}
+  .prose{max-width:68ch}
+
+  header.page{padding:64px 0 40px;border-bottom:1px solid var(--line)}
+  .eyebrow{
+    font-family:"IBM Plex Mono",ui-monospace,monospace;
+    font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--faint);margin:0 0 14px;
+  }
+  h1{
+    font-family:Archivo,system-ui,sans-serif;font-weight:700;
+    font-size:clamp(2rem,5vw,3.1rem);line-height:1.06;letter-spacing:-.022em;
+    margin:0 0 18px;text-wrap:balance;
+  }
+  .lede{font-size:1.075rem;color:var(--muted);margin:0;max-width:60ch}
+
+  section{padding:52px 0;border-bottom:1px solid var(--line-soft)}
+  section:last-of-type{border-bottom:0}
+  h2{
+    font-family:Archivo,system-ui,sans-serif;font-weight:600;
+    font-size:1.65rem;line-height:1.2;letter-spacing:-.015em;
+    margin:0 0 6px;text-wrap:balance;
+  }
+  h3{
+    font-family:Archivo,system-ui,sans-serif;font-weight:600;
+    font-size:1.12rem;margin:38px 0 10px;letter-spacing:-.008em;
+  }
+  .lvl{
+    display:inline-block;font-family:"IBM Plex Mono",monospace;
+    font-size:11px;font-weight:500;letter-spacing:.1em;text-transform:uppercase;
+    color:var(--muted);background:var(--surface-2);
+    border:1px solid var(--line-soft);border-radius:3px;
+    padding:3px 8px;margin-bottom:16px;
+  }
+  p{margin:0 0 16px}
+  .note{color:var(--muted);font-size:.94rem}
+
+  figure{
+    margin:26px 0 0;background:var(--surface);
+    border:1px solid var(--line-soft);border-radius:8px;
+    padding:24px 20px 16px;box-shadow:var(--shadow);
+    overflow-x:auto;
+  }
+  figure svg{display:block;width:100%;min-width:640px;height:auto}
+  figcaption{
+    margin-top:16px;padding-top:14px;border-top:1px solid var(--line-soft);
+    font-size:.875rem;color:var(--muted);max-width:78ch;
+  }
+
+  /* ---- DFD shape language ---- */
+  .ent{fill:var(--surface-2);stroke:currentColor;stroke-width:1.4}
+  .proc{fill:var(--surface);stroke:currentColor;stroke-width:1.4}
+  .proc-auto{fill:var(--auto-soft);stroke:var(--auto);stroke-width:1.6}
+  .proc-gate{fill:var(--gate-soft);stroke:var(--gate);stroke-width:1.6}
+  .store line{stroke:currentColor;stroke-width:1.3}
+  .flow{stroke:currentColor;stroke-width:1.4;fill:none}
+  .flow-auto{stroke:var(--auto);stroke-width:1.7;fill:none}
+  .flow-gate{stroke:var(--gate);stroke-width:1.7;fill:none}
+  text{font-family:"Be Vietnam Pro",system-ui,sans-serif;fill:currentColor}
+  .pid{font-family:"IBM Plex Mono",monospace;font-size:11px;font-weight:500;fill:var(--faint)}
+  .pid-auto{font-family:"IBM Plex Mono",monospace;font-size:11px;font-weight:500;fill:var(--auto)}
+  .pid-gate{font-family:"IBM Plex Mono",monospace;font-size:11px;font-weight:500;fill:var(--gate)}
+  .plabel{font-size:13px;font-weight:500}
+  .elabel{font-size:12.5px;font-weight:500}
+  .sid{font-family:"IBM Plex Mono",monospace;font-size:10.5px;fill:var(--faint)}
+  .slabel{font-family:"IBM Plex Mono",monospace;font-size:10.5px;fill:var(--muted)}
+  .fl{font-size:10.5px;fill:var(--muted)}
+  .fl-auto{font-size:10.5px;fill:var(--auto);font-weight:500}
+  .fl-gate{font-size:10.5px;fill:var(--gate);font-weight:500}
+  .lane{font-family:"IBM Plex Mono",monospace;font-size:10.5px;letter-spacing:.06em;fill:var(--faint)}
+
+  table{
+    width:100%;border-collapse:collapse;margin:24px 0 0;
+    font-size:.9rem;background:var(--surface);
+    border:1px solid var(--line-soft);border-radius:8px;
+  }
+  .tablewrap{overflow-x:auto;box-shadow:var(--shadow);border-radius:8px}
+  th,td{padding:11px 14px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line-soft)}
+  tbody tr:last-child td{border-bottom:0}
+  th{
+    font-family:"IBM Plex Mono",monospace;font-weight:500;
+    font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;
+    color:var(--faint);background:var(--surface-2);white-space:nowrap;
+  }
+  td code,p code,li code{
+    font-family:"IBM Plex Mono",monospace;font-size:.86em;
+    background:var(--surface-2);border:1px solid var(--line-soft);
+    border-radius:3px;padding:1px 5px;color:var(--muted);
+  }
+  .pnum{font-family:"IBM Plex Mono",monospace;color:var(--muted);white-space:nowrap}
+
+  ul{margin:0 0 16px;padding-left:1.15em}
+  li{margin-bottom:9px}
+  strong{font-weight:600}
+  .k-auto{color:var(--auto);font-weight:500}
+  .k-gate{color:var(--gate);font-weight:500}
+
+  .legend{
+    display:flex;flex-wrap:wrap;gap:26px;align-items:center;
+    background:var(--surface);border:1px solid var(--line-soft);
+    border-radius:8px;padding:16px 20px;margin:24px 0 0;
+  }
+  .legend div{display:flex;align-items:center;gap:10px;font-size:.85rem;color:var(--muted)}
+  .legend svg{display:block;width:auto;min-width:0;flex:none}
+</style>
+
+<div class="wrap">
+
+<header class="page">
+  <p class="eyebrow">Sơ đồ luồng dữ liệu · 3 mức</p>
+  <h1>Luồng dữ liệu AutoSRE</h1>
+  <p class="lede">Hệ thống nhận mã nguồn, đưa lên chạy, và tự duy trì: phát hiện sự cố, phân tích nguyên nhân, đề xuất khắc phục — sửa cấu hình hoặc sửa cả mã nguồn nếu cần. Dưới đây là cùng một hệ thống nhìn ở ba độ phóng.</p>
+</header>
+
+<section>
+  <p class="lvl">Ký hiệu</p>
+  <h2>Bốn loại phần tử</h2>
+  <div class="prose">
+    <p class="note">DFD chỉ có bốn thứ. Nắm bốn ký hiệu này là đọc được cả ba hình phía sau.</p>
+  </div>
+  <div class="legend">
+    <div>
+      <svg width="86" height="34" viewBox="0 0 86 34" role="img" aria-label="Hình chữ nhật vuông góc: tác nhân ngoài">
+        <rect x="1" y="4" width="84" height="26" class="ent"/>
+      </svg>
+      <span><strong>Tác nhân ngoài</strong> — người hoặc hệ thống ngoài phạm vi</span>
+    </div>
+    <div>
+      <svg width="86" height="34" viewBox="0 0 86 34" role="img" aria-label="Hình chữ nhật bo góc: tiến trình">
+        <rect x="1" y="4" width="84" height="26" rx="9" class="proc"/>
+      </svg>
+      <span><strong>Tiến trình</strong> — nơi dữ liệu bị biến đổi</span>
+    </div>
+    <div>
+      <svg width="86" height="34" viewBox="0 0 86 34" role="img" aria-label="Hình chữ nhật hở đầu: kho dữ liệu">
+        <g class="store">
+          <line x1="1" y1="6" x2="85" y2="6"/><line x1="1" y1="28" x2="85" y2="28"/>
+          <line x1="1" y1="6" x2="1" y2="28"/><line x1="24" y1="6" x2="24" y2="28"/>
+        </g>
+        <text x="12" y="21" class="sid" text-anchor="middle">D</text>
+      </svg>
+      <span><strong>Kho dữ liệu</strong> — bảng trong CSDL</span>
+    </div>
+    <div>
+      <svg width="86" height="34" viewBox="0 0 86 34" role="img" aria-label="Mũi tên: luồng dữ liệu">
+        <defs><marker id="lg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+        <line x1="2" y1="17" x2="82" y2="17" class="flow" marker-end="url(#lg)"/>
+      </svg>
+      <span><strong>Luồng</strong> — dữ liệu đang di chuyển</span>
+    </div>
+  </div>
+</section>
+
+<section>
+  <p class="lvl">Mức 0 · Bối cảnh</p>
+  <h2>Ai nói chuyện với hệ thống</h2>
+  <div class="prose">
+    <p>Ở mức này cả hệ thống là một hộp. Câu hỏi duy nhất: dữ liệu nào đi vào, dữ liệu nào đi ra, và với ai.</p>
+  </div>
+
+  <figure>
+    <svg viewBox="0 0 970 400" role="img" aria-label="Sơ đồ bối cảnh: bốn tác nhân ngoài trao đổi dữ liệu với AutoSRE">
+      <defs>
+        <marker id="a0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+        </marker>
+      </defs>
+
+      <rect x="390" y="120" width="200" height="220" rx="12" class="proc"/>
+      <text x="490" y="218" class="pid" text-anchor="middle">0</text>
+      <text x="490" y="240" class="plabel" text-anchor="middle" style="font-size:15px;font-weight:600">AutoSRE</text>
+      <text x="490" y="260" class="fl" text-anchor="middle">deploy → duy trì</text>
+
+      <rect x="40" y="138" width="190" height="54" class="ent"/>
+      <text x="135" y="171" class="elabel" text-anchor="middle">Nhà phát triển</text>
+
+      <rect x="40" y="273" width="190" height="54" class="ent"/>
+      <text x="135" y="306" class="elabel" text-anchor="middle">Người trực / duyệt</text>
+
+      <rect x="750" y="138" width="180" height="54" class="ent"/>
+      <text x="840" y="171" class="elabel" text-anchor="middle">Kho mã nguồn</text>
+
+      <rect x="750" y="273" width="180" height="54" class="ent"/>
+      <text x="840" y="306" class="elabel" text-anchor="middle">Người dùng cuối</text>
+
+      <line x1="230" y1="155" x2="386" y2="155" class="flow" marker-end="url(#a0)"/>
+      <text x="308" y="148" class="fl" text-anchor="middle">mã nguồn, cấu hình</text>
+      <line x1="386" y1="177" x2="230" y2="177" class="flow" marker-end="url(#a0)"/>
+      <text x="308" y="193" class="fl" text-anchor="middle">trạng thái build &amp; deploy</text>
+
+      <line x1="386" y1="290" x2="230" y2="290" class="flow" marker-end="url(#a0)"/>
+      <text x="308" y="283" class="fl" text-anchor="middle">yêu cầu duyệt + bằng chứng</text>
+      <line x1="230" y1="312" x2="386" y2="312" class="flow" marker-end="url(#a0)"/>
+      <text x="308" y="328" class="fl" text-anchor="middle">chấp thuận / từ chối</text>
+
+      <line x1="594" y1="155" x2="746" y2="155" class="flow" marker-end="url(#a0)"/>
+      <text x="670" y="148" class="fl" text-anchor="middle">pull request đề xuất</text>
+      <line x1="746" y1="177" x2="594" y2="177" class="flow" marker-end="url(#a0)"/>
+      <text x="670" y="193" class="fl" text-anchor="middle">commit, diff</text>
+
+      <line x1="746" y1="290" x2="594" y2="290" class="flow" marker-end="url(#a0)"/>
+      <text x="670" y="283" class="fl" text-anchor="middle">lưu lượng truy cập</text>
+      <line x1="594" y1="312" x2="746" y2="312" class="flow" marker-end="url(#a0)"/>
+      <text x="670" y="328" class="fl" text-anchor="middle">phản hồi từ app</text>
+    </svg>
+    <figcaption>Hệ thống chỉ trao đổi với bốn nhóm bên ngoài. Đáng chú ý: <strong>người duyệt là tác nhân ngoài</strong> — mọi thay đổi production đều phải đi qua một con người, nên người đó không nằm bên trong hệ thống mà là một đầu vào bắt buộc.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <p class="lvl">Mức 1 · Tám tiến trình</p>
+  <h2>Vòng lặp deploy → duy trì</h2>
+  <div class="prose">
+    <p>Mở hộp mức 0 ra thì bên trong là một <strong>vòng lặp khép kín</strong>, không phải đường thẳng: một lần khắc phục lại sinh ra một lần triển khai mới, quay về đầu chuỗi.</p>
+    <p>Tiến trình <span class="k-auto">4.0 → 7.0</span> là phần AI làm việc. <span class="k-gate">8.0</span> đứng riêng: nó không phục vụ người dùng, nó tồn tại để chấm điểm xem 4.0 có đoán đúng không.</p>
+  </div>
+
+  <figure>
+    <svg viewBox="0 0 1180 640" role="img" aria-label="Sơ đồ mức 1: tám tiến trình nối thành vòng lặp từ build, triển khai, vận hành, phân tích lỗi, khắc phục rồi quay lại triển khai">
+      <defs>
+        <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+        </marker>
+        <marker id="a1t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" style="fill:var(--auto)"/>
+        </marker>
+        <marker id="a1g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" style="fill:var(--gate)"/>
+        </marker>
+      </defs>
+
+      <!-- row A -->
+      <rect x="40" y="60" width="250" height="68" rx="11" class="proc"/>
+      <text x="165" y="88" class="pid" text-anchor="middle">1.0</text>
+      <text x="165" y="109" class="plabel" text-anchor="middle">Tiếp nhận &amp; Build</text>
+      <g class="store"><line x1="65" y1="140" x2="265" y2="140"/><line x1="65" y1="170" x2="265" y2="170"/><line x1="65" y1="140" x2="65" y2="170"/><line x1="93" y1="140" x2="93" y2="170"/></g>
+      <text x="79" y="159" class="sid" text-anchor="middle">D1</text>
+      <text x="102" y="159" class="slabel">builds, repositories</text>
+
+      <rect x="420" y="60" width="250" height="68" rx="11" class="proc"/>
+      <text x="545" y="88" class="pid" text-anchor="middle">2.0</text>
+      <text x="545" y="109" class="plabel" text-anchor="middle">Triển khai</text>
+      <g class="store"><line x1="445" y1="140" x2="645" y2="140"/><line x1="445" y1="170" x2="645" y2="170"/><line x1="445" y1="140" x2="445" y2="170"/><line x1="473" y1="140" x2="473" y2="170"/></g>
+      <text x="459" y="159" class="sid" text-anchor="middle">D2</text>
+      <text x="482" y="159" class="slabel">deployments, stages</text>
+
+      <rect x="800" y="60" width="250" height="68" rx="11" class="proc"/>
+      <text x="925" y="88" class="pid" text-anchor="middle">3.0</text>
+      <text x="925" y="109" class="plabel" text-anchor="middle">Vận hành &amp; Phát hiện</text>
+      <g class="store"><line x1="825" y1="140" x2="1025" y2="140"/><line x1="825" y1="170" x2="1025" y2="170"/><line x1="825" y1="140" x2="825" y2="170"/><line x1="853" y1="140" x2="853" y2="170"/></g>
+      <text x="839" y="159" class="sid" text-anchor="middle">D3</text>
+      <text x="862" y="159" class="slabel">instances, alerts</text>
+
+      <!-- row B -->
+      <rect x="40" y="270" width="250" height="68" rx="11" class="proc-auto"/>
+      <text x="165" y="298" class="pid-auto" text-anchor="middle">6.0</text>
+      <text x="165" y="319" class="plabel" text-anchor="middle">Thực thi khắc phục</text>
+      <g class="store"><line x1="65" y1="350" x2="265" y2="350"/><line x1="65" y1="380" x2="265" y2="380"/><line x1="65" y1="350" x2="65" y2="380"/><line x1="93" y1="350" x2="93" y2="380"/></g>
+      <text x="79" y="369" class="sid" text-anchor="middle">D6</text>
+      <text x="102" y="369" class="slabel">executions</text>
+
+      <rect x="420" y="270" width="250" height="68" rx="11" class="proc-gate"/>
+      <text x="545" y="298" class="pid-gate" text-anchor="middle">5.0</text>
+      <text x="545" y="319" class="plabel" text-anchor="middle">Lập kế hoạch &amp; Duyệt</text>
+      <g class="store"><line x1="445" y1="350" x2="645" y2="350"/><line x1="445" y1="380" x2="645" y2="380"/><line x1="445" y1="350" x2="445" y2="380"/><line x1="473" y1="350" x2="473" y2="380"/></g>
+      <text x="459" y="369" class="sid" text-anchor="middle">D5</text>
+      <text x="482" y="369" class="slabel">plans, approvals</text>
+
+      <rect x="800" y="270" width="250" height="68" rx="11" class="proc-auto"/>
+      <text x="925" y="298" class="pid-auto" text-anchor="middle">4.0</text>
+      <text x="925" y="319" class="plabel" text-anchor="middle">Phân tích lỗi</text>
+      <g class="store"><line x1="745" y1="350" x2="945" y2="350"/><line x1="745" y1="380" x2="945" y2="380"/><line x1="745" y1="350" x2="745" y2="380"/><line x1="773" y1="350" x2="773" y2="380"/></g>
+      <text x="759" y="369" class="sid" text-anchor="middle">D4</text>
+      <text x="782" y="369" class="slabel">chẩn đoán, giả thuyết</text>
+
+      <!-- row C -->
+      <rect x="420" y="480" width="250" height="68" rx="11" class="proc-auto"/>
+      <text x="545" y="508" class="pid-auto" text-anchor="middle">7.0</text>
+      <text x="545" y="529" class="plabel" text-anchor="middle">Sinh &amp; kiểm chứng bản vá</text>
+      <g class="store"><line x1="445" y1="560" x2="645" y2="560"/><line x1="445" y1="590" x2="645" y2="590"/><line x1="445" y1="560" x2="445" y2="590"/><line x1="473" y1="560" x2="473" y2="590"/></g>
+      <text x="459" y="579" class="sid" text-anchor="middle">D7</text>
+      <text x="482" y="579" class="slabel">patches, sandbox, PR</text>
+
+      <rect x="800" y="480" width="250" height="68" rx="11" class="proc"/>
+      <text x="925" y="508" class="pid" text-anchor="middle">8.0</text>
+      <text x="925" y="529" class="plabel" text-anchor="middle">Harness &amp; chấm điểm</text>
+      <g class="store"><line x1="825" y1="560" x2="1025" y2="560"/><line x1="825" y1="590" x2="1025" y2="590"/><line x1="825" y1="560" x2="825" y2="590"/><line x1="853" y1="560" x2="853" y2="590"/></g>
+      <text x="839" y="579" class="sid" text-anchor="middle">D8</text>
+      <text x="862" y="579" class="slabel">scenarios, evaluations</text>
+
+      <!-- flows -->
+      <line x1="294" y1="94" x2="416" y2="94" class="flow" marker-end="url(#a1)"/>
+      <text x="355" y="86" class="fl" text-anchor="middle">image đã build</text>
+
+      <line x1="674" y1="94" x2="796" y2="94" class="flow" marker-end="url(#a1)"/>
+      <text x="735" y="86" class="fl" text-anchor="middle">phiên bản đang chạy</text>
+
+      <line x1="1035" y1="132" x2="1035" y2="266" class="flow" marker-end="url(#a1)"/>
+      <text x="1027" y="203" class="fl" text-anchor="end">sự cố đã mở</text>
+
+      <line x1="796" y1="304" x2="674" y2="304" class="flow-auto" marker-end="url(#a1t)"/>
+      <text x="735" y="296" class="fl-auto" text-anchor="middle">giả thuyết + bằng chứng</text>
+
+      <line x1="416" y1="304" x2="294" y2="304" class="flow-gate" marker-end="url(#a1g)"/>
+      <text x="355" y="296" class="fl-gate" text-anchor="middle">chứng thực đã duyệt</text>
+
+      <polyline points="36,304 20,304 20,30 545,30 545,56" class="flow-auto" marker-end="url(#a1t)"/>
+      <text x="290" y="22" class="fl-auto" text-anchor="middle">quay lui hoặc bản vá đã merge → triển khai lại</text>
+
+      <line x1="430" y1="342" x2="430" y2="476" class="flow-auto" marker-end="url(#a1t)"/>
+      <text x="438" y="413" class="fl-auto">cần sửa code</text>
+
+      <line x1="658" y1="476" x2="658" y2="342" class="flow-auto" marker-end="url(#a1t)"/>
+      <text x="666" y="413" class="fl-auto">patch đã chứng minh</text>
+
+      <line x1="1010" y1="342" x2="1010" y2="476" class="flow" marker-end="url(#a1)"/>
+      <text x="1002" y="413" class="fl" text-anchor="end">kết quả để chấm</text>
+
+      <polyline points="1054,514 1110,514 1110,44 925,44 925,56" class="flow" marker-end="url(#a1)"/>
+      <text x="1000" y="36" class="fl" text-anchor="middle">lỗi tiêm có sẵn đáp án</text>
+    </svg>
+    <figcaption>Mũi tên <span class="k-auto">màu xanh</span> là phần AI chủ động; mũi tên <span class="k-gate">màu hổ phách</span> là chỗ bắt buộc có chứng thực của người duyệt. Mũi tên khép vòng ở trên cùng là điểm quan trọng nhất: kết quả khắc phục không phải điểm kết thúc, nó là một lần triển khai mới và bị theo dõi y như mọi lần triển khai khác.</figcaption>
+  </figure>
+
+  <h3>Tám tiến trình, băm theo đầu vào — đầu ra</h3>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>#</th><th>Tiến trình</th><th>Nhận vào</th><th>Trả ra</th><th>Ghi vào kho</th></tr></thead>
+    <tbody>
+      <tr><td class="pnum">1.0</td><td>Tiếp nhận &amp; Build</td><td>mã nguồn, commit</td><td>image chạy được</td><td class="pnum">D1</td></tr>
+      <tr><td class="pnum">2.0</td><td>Triển khai</td><td>image + môi trường đích</td><td>phiên bản đang chạy, số đo từng mốc lưu lượng</td><td class="pnum">D2</td></tr>
+      <tr><td class="pnum">3.0</td><td>Vận hành &amp; Phát hiện</td><td>tín hiệu runtime</td><td>cảnh báo đã gộp thành sự cố</td><td class="pnum">D3</td></tr>
+      <tr><td class="pnum">4.0</td><td>Phân tích lỗi</td><td>sự cố + log/metric/trace/deploy</td><td>giả thuyết xếp hạng, kèm bằng chứng và mức tin cậy</td><td class="pnum">D4</td></tr>
+      <tr><td class="pnum">5.0</td><td>Lập kế hoạch &amp; Duyệt</td><td>giả thuyết đứng đầu</td><td>kế hoạch khắc phục + chứng thực dùng một lần</td><td class="pnum">D5</td></tr>
+      <tr><td class="pnum">6.0</td><td>Thực thi khắc phục</td><td>kế hoạch + chứng thực còn hiệu lực</td><td>một lần triển khai mới</td><td class="pnum">D6</td></tr>
+      <tr><td class="pnum">7.0</td><td>Sinh &amp; kiểm chứng bản vá</td><td>giả thuyết loại <code>code</code></td><td>pull request kèm bằng chứng fail-to-pass</td><td class="pnum">D7</td></tr>
+      <tr><td class="pnum">8.0</td><td>Harness &amp; chấm điểm</td><td>kịch bản lỗi có đáp án</td><td>điểm top-1 / top-3 của 4.0</td><td class="pnum">D8</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section>
+  <p class="lvl">Mức 2 · Tiến trình 4.0</p>
+  <h2>Phân tích lỗi, băm thành sáu bước</h2>
+  <div class="prose">
+    <p>Đây là chỗ tạo ra giá trị khác biệt, nên đáng mở sâu nhất. Điều cần thấy: <strong>bằng chứng không phải thứ sinh ra sau cùng để trang trí</strong> — nó là đầu vào bắt buộc của bước sinh giả thuyết, và mỗi giả thuyết trỏ ngược về đúng dòng log hay khoảng chỉ số đã dùng.</p>
+  </div>
+
+  <figure>
+    <svg viewBox="0 0 1080 450" role="img" aria-label="Sơ đồ mức 2 của tiến trình phân tích lỗi: thu thập, chuẩn hoá, đối chiếu tiền lệ, sinh giả thuyết, chấm tin cậy, kết luận">
+      <defs>
+        <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+        </marker>
+      </defs>
+
+      <g class="store"><line x1="85" y1="20" x2="285" y2="20"/><line x1="85" y1="50" x2="285" y2="50"/><line x1="85" y1="20" x2="85" y2="50"/><line x1="113" y1="20" x2="113" y2="50"/></g>
+      <text x="99" y="39" class="sid" text-anchor="middle">D3</text>
+      <text x="122" y="39" class="slabel">log · metric · trace</text>
+
+      <g class="store"><line x1="440" y1="20" x2="640" y2="20"/><line x1="440" y1="50" x2="640" y2="50"/><line x1="440" y1="20" x2="440" y2="50"/><line x1="468" y1="20" x2="468" y2="50"/></g>
+      <text x="454" y="39" class="sid" text-anchor="middle">D2</text>
+      <text x="477" y="39" class="slabel">lịch sử triển khai</text>
+
+      <g class="store"><line x1="795" y1="20" x2="995" y2="20"/><line x1="795" y1="50" x2="995" y2="50"/><line x1="795" y1="20" x2="795" y2="50"/><line x1="823" y1="20" x2="823" y2="50"/></g>
+      <text x="809" y="39" class="sid" text-anchor="middle">D4</text>
+      <text x="832" y="39" class="slabel">sự cố cũ đã đóng</text>
+
+      <rect x="60" y="100" width="250" height="64" rx="11" class="proc"/>
+      <text x="185" y="126" class="pid" text-anchor="middle">4.1</text>
+      <text x="185" y="146" class="plabel" text-anchor="middle">Thu thập 5 nguồn</text>
+
+      <rect x="415" y="100" width="250" height="64" rx="11" class="proc"/>
+      <text x="540" y="126" class="pid" text-anchor="middle">4.2</text>
+      <text x="540" y="146" class="plabel" text-anchor="middle">Chuẩn hoá + che dữ liệu</text>
+
+      <rect x="770" y="100" width="250" height="64" rx="11" class="proc"/>
+      <text x="895" y="126" class="pid" text-anchor="middle">4.3</text>
+      <text x="895" y="146" class="plabel" text-anchor="middle">Đối chiếu tiền lệ</text>
+
+      <rect x="60" y="300" width="250" height="64" rx="11" class="proc"/>
+      <text x="185" y="326" class="pid" text-anchor="middle">4.4</text>
+      <text x="185" y="346" class="plabel" text-anchor="middle">Sinh giả thuyết</text>
+
+      <rect x="415" y="300" width="250" height="64" rx="11" class="proc"/>
+      <text x="540" y="326" class="pid" text-anchor="middle">4.5</text>
+      <text x="540" y="346" class="plabel" text-anchor="middle">Chấm mức tin cậy</text>
+
+      <rect x="770" y="300" width="250" height="64" rx="11" class="proc"/>
+      <text x="895" y="326" class="pid" text-anchor="middle">4.6</text>
+      <text x="895" y="346" class="plabel" text-anchor="middle">Kết luận hoặc dừng</text>
+
+      <line x1="185" y1="54" x2="185" y2="96" class="flow" marker-end="url(#a2)"/>
+      <line x1="540" y1="54" x2="540" y2="96" class="flow" marker-end="url(#a2)"/>
+      <line x1="895" y1="54" x2="895" y2="96" class="flow" marker-end="url(#a2)"/>
+
+      <line x1="314" y1="132" x2="411" y2="132" class="flow" marker-end="url(#a2)"/>
+      <text x="362" y="124" class="fl" text-anchor="middle">dữ liệu thô</text>
+
+      <line x1="669" y1="132" x2="766" y2="132" class="flow" marker-end="url(#a2)"/>
+      <text x="717" y="124" class="fl" text-anchor="middle">ngữ cảnh đã sạch</text>
+
+      <polyline points="895,168 895,220 185,220 185,296" class="flow" marker-end="url(#a2)"/>
+      <text x="540" y="212" class="fl" text-anchor="middle">ngữ cảnh + các sự cố tương tự</text>
+
+      <line x1="314" y1="332" x2="411" y2="332" class="flow" marker-end="url(#a2)"/>
+      <text x="362" y="324" class="fl" text-anchor="middle">giả thuyết thô</text>
+
+      <line x1="669" y1="332" x2="766" y2="332" class="flow" marker-end="url(#a2)"/>
+      <text x="717" y="324" class="fl" text-anchor="middle">đã có điểm số</text>
+
+      <g class="store"><line x1="85" y1="400" x2="285" y2="400"/><line x1="85" y1="430" x2="285" y2="430"/><line x1="85" y1="400" x2="85" y2="430"/><line x1="113" y1="400" x2="113" y2="430"/></g>
+      <text x="99" y="419" class="sid" text-anchor="middle">D4</text>
+      <text x="122" y="419" class="slabel">giả thuyết + bằng chứng</text>
+      <line x1="185" y1="368" x2="185" y2="396" class="flow" marker-end="url(#a2)"/>
+
+      <g class="store"><line x1="795" y1="400" x2="995" y2="400"/><line x1="795" y1="430" x2="995" y2="430"/><line x1="795" y1="400" x2="795" y2="430"/><line x1="823" y1="400" x2="823" y2="430"/></g>
+      <text x="809" y="419" class="sid" text-anchor="middle">D4</text>
+      <text x="832" y="419" class="slabel">kết quả chẩn đoán</text>
+      <line x1="895" y1="368" x2="895" y2="396" class="flow" marker-end="url(#a2)"/>
+    </svg>
+    <figcaption>Hai chỗ dễ bỏ sót. <strong>4.2 che dữ liệu nhạy cảm ngay khi chuẩn hoá</strong>, trước khi bất cứ thứ gì rời ranh giới nội bộ — không phải che ở bước cuối. Và <strong>4.6 có hai lối ra</strong>: đủ tin cậy thì kết luận, không đủ thì báo tường minh rồi dừng, không đi tiếp sang sinh bản vá.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <p class="lvl">Mức 2 · Tiến trình 7.0</p>
+  <h2>Bản vá phải tự chứng minh trước khi được nhìn tới</h2>
+  <div class="prose">
+    <p>Nhánh này chỉ chạy khi giả thuyết chỉ vào <strong>mã nguồn</strong>, tức khi restart hay quay lui không giải quyết được gốc rễ.</p>
+  </div>
+
+  <figure>
+    <svg viewBox="0 0 1120 230" role="img" aria-label="Sơ đồ mức 2 của tiến trình sinh bản vá: sinh diff, chạy sandbox, đối chiếu fail-to-pass, mở pull request">
+      <defs>
+        <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+        </marker>
+        <marker id="a3g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" style="fill:var(--gate)"/>
+        </marker>
+      </defs>
+
+      <rect x="20" y="50" width="200" height="64" rx="11" class="proc-auto"/>
+      <text x="120" y="76" class="pid-auto" text-anchor="middle">7.1</text>
+      <text x="120" y="96" class="plabel" text-anchor="middle">Sinh bản vá</text>
+
+      <rect x="290" y="50" width="200" height="64" rx="11" class="proc-auto"/>
+      <text x="390" y="76" class="pid-auto" text-anchor="middle">7.2</text>
+      <text x="390" y="96" class="plabel" text-anchor="middle">Chạy trong sandbox</text>
+
+      <rect x="560" y="50" width="200" height="64" rx="11" class="proc-auto"/>
+      <text x="660" y="76" class="pid-auto" text-anchor="middle">7.3</text>
+      <text x="660" y="96" class="plabel" text-anchor="middle">Đối chiếu fail → pass</text>
+
+      <rect x="830" y="50" width="200" height="64" rx="11" class="proc-auto"/>
+      <text x="930" y="76" class="pid-auto" text-anchor="middle">7.4</text>
+      <text x="930" y="96" class="plabel" text-anchor="middle">Mở pull request</text>
+
+      <line x1="224" y1="82" x2="286" y2="82" class="flow" marker-end="url(#a3)"/>
+      <text x="255" y="74" class="fl" text-anchor="middle">diff</text>
+
+      <line x1="494" y1="82" x2="556" y2="82" class="flow" marker-end="url(#a3)"/>
+      <text x="525" y="74" class="fl" text-anchor="middle">kết quả test</text>
+
+      <line x1="764" y1="82" x2="826" y2="82" class="flow" marker-end="url(#a3)"/>
+      <text x="795" y="74" class="fl" text-anchor="middle">đã chứng minh</text>
+
+      <line x1="1034" y1="82" x2="1100" y2="82" class="flow-gate" marker-end="url(#a3g)"/>
+      <text x="1067" y="74" class="fl-gate" text-anchor="middle">chờ duyệt</text>
+
+      <g class="store"><line x1="460" y1="160" x2="660" y2="160"/><line x1="460" y1="190" x2="660" y2="190"/><line x1="460" y1="160" x2="460" y2="190"/><line x1="488" y1="160" x2="488" y2="190"/></g>
+      <text x="474" y="179" class="sid" text-anchor="middle">D7</text>
+      <text x="497" y="179" class="slabel">test_results</text>
+      <line x1="560" y1="118" x2="560" y2="156" class="flow" marker-end="url(#a3)"/>
+    </svg>
+    <figcaption>Bằng chứng fail-to-pass là điều kiện, không phải báo cáo: một bản vá chỉ được coi là đã chứng minh nếu có ít nhất một test đi từ <em>fail</em> sang <em>pass</em>, và không test nào đi ngược lại. Hệ thống mở pull request rồi dừng — nó không bao giờ tự merge.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <p class="lvl">Ranh giới</p>
+  <h2>Hai đường ghi lên production</h2>
+  <div class="prose">
+    <p>Đây là chỗ dễ nhầm nhất khi hiện thực. Cả hai đường đều kết thúc bằng một lần triển khai thật, nhưng chúng <strong>không đi qua cùng một cơ chế kiểm soát</strong>.</p>
+  </div>
+
+  <figure>
+    <svg viewBox="0 0 1060 320" role="img" aria-label="So sánh hai đường ghi lên production: đường người dùng đi thẳng, đường AI phải qua cổng phê duyệt dùng một lần">
+      <defs>
+        <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+        </marker>
+        <marker id="a4g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" style="fill:var(--gate)"/>
+        </marker>
+      </defs>
+
+      <text x="20" y="30" class="lane">triggered_by = user</text>
+      <rect x="20" y="48" width="190" height="56" class="ent"/>
+      <text x="115" y="82" class="elabel" text-anchor="middle">Nhà phát triển</text>
+
+      <rect x="400" y="48" width="200" height="56" rx="11" class="proc"/>
+      <text x="500" y="82" class="plabel" text-anchor="middle">2.0 Triển khai</text>
+
+      <rect x="800" y="48" width="180" height="56" rx="11" class="proc"/>
+      <text x="890" y="82" class="plabel" text-anchor="middle">Runtime</text>
+
+      <line x1="214" y1="76" x2="396" y2="76" class="flow" marker-end="url(#a4)"/>
+      <text x="305" y="68" class="fl" text-anchor="middle">push mã nguồn — không cổng nào</text>
+      <line x1="604" y1="76" x2="796" y2="76" class="flow" marker-end="url(#a4)"/>
+      <text x="700" y="68" class="fl" text-anchor="middle">phiên bản mới</text>
+
+      <line x1="20" y1="140" x2="1040" y2="140" stroke="var(--line-soft)" stroke-width="1"/>
+
+      <text x="20" y="180" class="lane" style="fill:var(--gate)">triggered_by = auto_remediation</text>
+      <rect x="20" y="198" width="190" height="56" rx="11" class="proc-auto"/>
+      <text x="115" y="232" class="plabel" text-anchor="middle">5.0 Kế hoạch</text>
+
+      <rect x="290" y="192" width="200" height="68" rx="11" class="proc-gate"/>
+      <text x="390" y="220" class="pid-gate" text-anchor="middle">CỔNG</text>
+      <text x="390" y="240" class="plabel" text-anchor="middle">Chứng thực 1 lần</text>
+
+      <rect x="570" y="198" width="180" height="56" rx="11" class="proc-auto"/>
+      <text x="660" y="232" class="plabel" text-anchor="middle">6.0 Thực thi</text>
+
+      <rect x="800" y="198" width="180" height="56" rx="11" class="proc"/>
+      <text x="890" y="232" class="plabel" text-anchor="middle">2.0 Triển khai</text>
+
+      <line x1="214" y1="226" x2="286" y2="226" class="flow-gate" marker-end="url(#a4g)"/>
+      <text x="250" y="218" class="fl-gate" text-anchor="middle">xin duyệt</text>
+      <line x1="494" y1="226" x2="566" y2="226" class="flow-gate" marker-end="url(#a4g)"/>
+      <text x="530" y="218" class="fl-gate" text-anchor="middle">đã duyệt</text>
+      <line x1="754" y1="226" x2="796" y2="226" class="flow-gate" marker-end="url(#a4g)"/>
+
+      <text x="390" y="288" class="fl-gate" text-anchor="middle">có hạn dùng · tiêu rồi không dùng lại</text>
+    </svg>
+    <figcaption>Khác biệt duy nhất giữa hai đường là <span class="k-gate">cái cổng ở giữa</span> — và nó được ép ở cấu trúc chứ không ở quy ước: mỗi lần thực thi gắn với đúng một chứng thực, chứng thực có hạn dùng và đánh dấu đã tiêu. Không có auto-approve, kể cả khi hệ thống rất tự tin, kể cả lúc khẩn cấp.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <p class="lvl">Đối chiếu</p>
+  <h2>Kho dữ liệu ứng với bảng nào</h2>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>Kho</th><th>Nội dung</th><th>Bảng trong lược đồ</th></tr></thead>
+    <tbody>
+      <tr><td class="pnum">D1</td><td>Ứng dụng và mã nguồn đã build</td><td><code>apps</code> <code>repositories</code> <code>builds</code></td></tr>
+      <tr><td class="pnum">D2</td><td>Lần triển khai và từng mốc lưu lượng</td><td><code>environments</code> <code>deployments</code> <code>deployment_stages</code></td></tr>
+      <tr><td class="pnum">D3</td><td>Bản chạy, cảnh báo, sự cố</td><td><code>instances</code> <code>alerts</code> <code>incidents</code></td></tr>
+      <tr><td class="pnum">D4</td><td>Chẩn đoán: ngữ cảnh, giả thuyết, bằng chứng, chuỗi suy luận</td><td><code>diagnosis_runs</code> <code>context_snapshots</code> <code>similar_incidents</code> <code>hypotheses</code> <code>hypothesis_evidence</code> <code>reasoning_steps</code> <code>diagnosis_results</code></td></tr>
+      <tr><td class="pnum">D5</td><td>Kế hoạch khắc phục và chứng thực phê duyệt</td><td><code>remediation_plans</code> <code>approvals</code></td></tr>
+      <tr><td class="pnum">D6</td><td>Lần thực thi khắc phục</td><td><code>remediation_executions</code></td></tr>
+      <tr><td class="pnum">D7</td><td>Bản vá, sandbox, kết quả test, pull request</td><td><code>patches</code> <code>sandbox_runs</code> <code>test_results</code> <code>pull_requests</code></td></tr>
+      <tr><td class="pnum">D8</td><td>Kịch bản tiêm lỗi và điểm chấm</td><td><code>harness_scenarios</code> <code>harness_runs</code> <code>harness_evaluations</code></td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section>
+  <p class="lvl">Giới hạn</p>
+  <h2>Những gì sơ đồ này cố ý không vẽ</h2>
+  <div class="prose">
+    <ul>
+      <li><strong>Điều kiện và rẽ nhánh.</strong> DFD chỉ mô tả dữ liệu chảy đi đâu, không mô tả <em>khi nào</em> chảy. Việc "nếu tin cậy dưới ngưỡng thì dừng" cần một sơ đồ trạng thái riêng.</li>
+      <li><strong>Thứ tự thời gian.</strong> Hai luồng vẽ cạnh nhau không có nghĩa chúng chạy tuần tự — <code>4.1</code> thu cả năm nguồn song song.</li>
+      <li><strong>Xác thực và phân quyền.</strong> Nằm ngang qua mọi tiến trình nên vẽ vào sẽ che mất luồng chính.</li>
+      <li><strong>Tiến trình 8.0 không chạy trên production.</strong> Nó cố ý tiêm lỗi, nên chỉ chạy ở môi trường thử — vẽ chung một hình là để thấy nó đo cái gì, không phải để nói nó chạy cùng chỗ.</li>
+    </ul>
+  </div>
+</section>
+
+</div>
