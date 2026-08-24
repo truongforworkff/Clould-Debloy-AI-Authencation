@@ -1,31 +1,79 @@
 // =============================================================================
-//  Core Reasoning Engine — lược đồ CSDL (bản demo)
+//  AutoSRE Core — lược đồ CSDL (bản demo)
 //  Dán toàn bộ file này vào https://dbdiagram.io/d để xem sơ đồ.
 //
-//  Luồng chính mà lược đồ này mô tả:
-//    sự cố xảy ra
-//      -> tạo một lần chẩn đoán (diagnosis_run)
-//      -> thu thập log / metric / trace / lịch sử triển khai
-//      -> che dữ liệu nhạy cảm trước khi đưa ra ngoài
-//      -> tìm sự cố cũ tương tự
-//      -> sinh giả thuyết, mỗi giả thuyết kèm bằng chứng và mức tin cậy
-//      -> trả kết quả
+//  Core = TOÀN BỘ vòng đời, không riêng phần chẩn đoán:
+//
+//    user đưa mã nguồn tới
+//      -> build            (builds)
+//      -> triển khai       (deployments, deployment_stages)
+//      -> chạy & duy trì   (instances, alerts)
+//      -> có sự cố         (incidents)
+//      -> phân tích lỗi    (diagnosis_runs -> hypotheses + bằng chứng)
+//      -> tự sửa lỗi       (remediation_plans -> approvals -> executions)
+//      -> tự sửa code      (patches -> sandbox -> pull_requests)
+//                             nếu hành động vận hành không đủ
+//
+//    harness_* là nhánh riêng: cố ý tạo lỗi đã biết trước nguyên nhân
+//    để CHẤM ĐIỂM xem phần phân tích lỗi có đoán đúng không.
+//
+//  Vòng lặp khép kín: một lần sửa lỗi (rollback hay merge patch) lại sinh
+//  ra một deployment mới, quay lại đầu chuỗi.
 // =============================================================================
 
-Project core_reasoning_engine {
+Project autosre_core {
   database_type: 'PostgreSQL'
   Note: '''
-    Bản demo — 11 bảng.
+    Bản demo — 26 bảng, 7 nhóm.
 
-    Ý tưởng: hệ thống không đoán bừa. Mỗi giả thuyết nguyên nhân đều phải
-    trỏ ngược được về dữ liệu đã thu thập (hypothesis_evidence) và về các
-    bước lập luận đã dùng (reasoning_steps).
+    Hai ranh giới quan trọng được mã hoá thẳng vào lược đồ:
+
+    1. deployments.triggered_by tách "user tự bấm deploy" khỏi "AI đề xuất
+       khắc phục". Cùng ghi lên runtime nhưng đi qua hai đường kiểm soát
+       khác nhau — đường thứ hai bắt buộc có approval.
+
+    2. approvals là chứng thực DÙNG MỘT LẦN: có expires_at, có used_at, và
+       mỗi execution chỉ gắn được đúng một approval. Không có auto-approve.
+       Hệ thống không bao giờ tự merge pull request.
   '''
 }
 
 // =============================================================================
 //  Enum
 // =============================================================================
+
+Enum build_status {
+  queued
+  building
+  succeeded
+  failed
+}
+
+Enum deploy_strategy {
+  rolling
+  canary
+  blue_green
+}
+
+Enum deployment_status {
+  pending
+  in_progress
+  succeeded
+  failed
+  rolled_back
+}
+
+Enum deployment_trigger {
+  user            [note: 'user chủ động deploy — đường vận hành thường']
+  auto_remediation [note: 'sinh ra từ một lần khắc phục sự cố — bắt buộc có approval']
+}
+
+Enum instance_status {
+  starting
+  running
+  crashed
+  terminated
+}
 
 Enum severity {
   low
@@ -37,6 +85,7 @@ Enum severity {
 Enum incident_status {
   open
   diagnosing
+  remediating
   resolved
   closed
 }
@@ -53,82 +102,264 @@ Enum source_kind {
   logs
   metrics
   traces
-  deploy
+  deploy [note: 'lịch sử triển khai — nội sinh, vì chính nền tảng deploy']
+  code
 }
 
 Enum collection_status {
   present     [note: 'có dữ liệu']
   empty       [note: 'có truy vấn nhưng không có dữ liệu']
-  unsupported [note: 'dịch vụ chưa bật nguồn này']
+  unsupported [note: 'app chưa bật nguồn này']
 }
 
-Enum masking_category {
-  secret
-  token
-  pii
+Enum cause_kind {
+  code
+  config
+  resource
+  dependency
+  deploy
+  unknown
 }
 
 Enum diagnosis_outcome {
   conclusive              [note: 'đủ tin cậy để kết luận']
-  insufficient_confidence [note: 'dưới ngưỡng — trả về tường minh, không phỏng đoán']
+  insufficient_confidence [note: 'dưới ngưỡng — báo tường minh, chuyển người, KHÔNG sinh patch']
   failed
 }
 
+Enum action_kind {
+  restart
+  scale
+  rollback
+  config_change
+  code_fix  [note: 'khi hành động vận hành không đủ — dẫn sang nhánh patches']
+  escalate  [note: 'giao lại cho người, hệ thống dừng']
+}
+
+Enum approval_decision {
+  pending
+  approved
+  rejected
+  expired
+}
+
+Enum execution_status {
+  pending
+  running
+  succeeded
+  failed
+}
+
+Enum patch_status {
+  draft
+  verifying
+  verified
+  rejected
+  merged
+}
+
+Enum sandbox_status {
+  queued
+  running
+  passed
+  failed
+}
+
+Enum test_status {
+  pass
+  fail
+  error
+  skipped
+}
+
+Enum pr_state {
+  open
+  merged
+  closed
+}
+
+Enum fault_kind {
+  cpu_stress
+  memory_leak
+  network_delay
+  packet_loss
+  crash
+  bad_deploy
+  config_error
+}
+
 // =============================================================================
-//  1 · Dịch vụ & sự cố
+//  1 · Ứng dụng & build   (user đưa mã nguồn tới, nền tảng build)
 // =============================================================================
 
-Table services {
+Table apps {
   id uuid [pk]
   name text [not null, unique]
-  environment text [not null, note: 'production | staging | dev']
-  criticality severity [not null]
+  owner_ref text [not null]
+  runtime text [not null, note: 'node | go | python | java ...']
   created_at timestamptz [not null, default: `now()`]
+}
+
+Table repositories {
+  id uuid [pk]
+  app_id uuid [not null, ref: > apps.id]
+  provider text [not null, note: 'github | gitlab']
+  url text [not null]
+  default_branch text [not null, default: 'main']
+
+  indexes {
+    (app_id)
+  }
+}
+
+Table builds {
+  id uuid [pk]
+  app_id uuid [not null, ref: > apps.id]
+  repository_id uuid [not null, ref: > repositories.id]
+  commit_sha text [not null]
+  branch text [not null]
+  status build_status [not null, default: 'queued']
+  image_ref text [note: 'artifact tạo ra, điền khi build xong']
+  log_ref text
+  started_at timestamptz
+  finished_at timestamptz
+
+  indexes {
+    (app_id, commit_sha)
+  }
+
+  Note: 'Mỗi build gắn với đúng một commit. image_ref là thứ được đem đi triển khai — deployments trỏ vào build chứ không trỏ vào commit, để cùng một mã nguồn build lại vẫn phân biệt được.'
+}
+
+// =============================================================================
+//  2 · Triển khai & runtime   (deployment -> maintain)
+// =============================================================================
+
+Table environments {
+  id uuid [pk]
+  app_id uuid [not null, ref: > apps.id]
+  name text [not null, note: 'production | staging | dev']
+
+  indexes {
+    (app_id, name) [unique]
+  }
+}
+
+Table deployments {
+  id uuid [pk]
+  build_id uuid [not null, ref: > builds.id]
+  environment_id uuid [not null, ref: > environments.id]
+  strategy deploy_strategy [not null, default: 'rolling']
+  status deployment_status [not null, default: 'pending']
+  triggered_by deployment_trigger [not null]
+  rollback_of_deployment_id uuid [ref: > deployments.id, note: 'lần triển khai này đang quay lui lần nào']
+  started_at timestamptz
+  finished_at timestamptz
+
+  indexes {
+    (environment_id, started_at)
+    (status)
+  }
+
+  Note: 'triggered_by là ranh giới quan trọng nhất của lược đồ: user tự deploy là chuyện bình thường, còn deployment do AI khắc phục sinh ra thì phải truy được ngược về một approval (qua remediation_executions).'
+}
+
+Table deployment_stages {
+  id uuid [pk]
+  deployment_id uuid [not null, ref: > deployments.id]
+  traffic_percent integer [not null, note: 'mốc lưu lượng: 5, 25, 50, 100']
+  status deployment_status [not null, default: 'pending']
+  error_rate numeric [note: 'đo được ở mốc này']
+  latency_p95_ms numeric
+  baseline_error_rate numeric [note: 'mức nền trước khi đổi, để so sánh']
+  started_at timestamptz
+  evaluated_at timestamptz
+
+  indexes {
+    (deployment_id, traffic_percent) [unique]
+  }
+
+  Note: 'Triển khai theo từng mốc, dừng lại đánh giá ở mỗi mốc. Có cả số đo và mức nền thì mới quyết định được nên đi tiếp hay tự quay lui.'
+}
+
+Table instances {
+  id uuid [pk]
+  deployment_id uuid [not null, ref: > deployments.id]
+  name text [not null]
+  status instance_status [not null, default: 'starting']
+  restart_count integer [not null, default: 0]
+  started_at timestamptz
+  stopped_at timestamptz
+
+  indexes {
+    (deployment_id)
+    (status)
+  }
+
+  Note: 'Phần "maintain" bắt đầu từ đây — app đang chạy trên hạ tầng của nền tảng, nên log/metric/trace là dữ liệu nội sinh chứ không phải đi xin.'
+}
+
+// =============================================================================
+//  3 · Quan sát & sự cố
+// =============================================================================
+
+Table alerts {
+  id uuid [pk]
+  environment_id uuid [not null, ref: > environments.id]
+  incident_id uuid [ref: > incidents.id, note: 'NULL khi chưa gộp vào sự cố nào']
+  source text [not null, note: 'monitor | health_check | user_report']
+  title text [not null]
+  severity severity [not null]
+  fired_at timestamptz [not null]
+
+  indexes {
+    (environment_id, fired_at)
+    (incident_id)
+  }
+
+  Note: 'Nhiều cảnh báo cùng một nguyên nhân được gộp vào một incident thay vì mở nhiều sự cố song song.'
 }
 
 Table incidents {
   id uuid [pk]
-  service_id uuid [not null, ref: > services.id]
+  app_id uuid [not null, ref: > apps.id]
+  environment_id uuid [not null, ref: > environments.id]
+  suspected_deployment_id uuid [ref: > deployments.id, note: 'lần triển khai bị nghi là nguyên nhân']
   title text [not null]
   severity severity [not null]
   status incident_status [not null, default: 'open']
   started_at timestamptz [not null]
   resolved_at timestamptz
-  confirmed_root_cause text [note: 'điền khi đóng sự cố — dùng làm tiền lệ cho lần sau']
-  created_at timestamptz [not null, default: `now()`]
+  confirmed_root_cause text [note: 'điền khi đóng — sự cố đã đóng trở thành tiền lệ cho lần sau']
+  confirmed_cause_kind cause_kind
 
   indexes {
-    (service_id, started_at)
+    (app_id, started_at)
+    (status)
   }
 
-  Note: 'Sự cố đã đóng và có confirmed_root_cause chính là "kho sự cố cũ" mà bảng similar_incidents tra vào.'
+  Note: 'suspected_deployment_id là chỗ nối "sự cố" với "lần deploy". Vì nền tảng tự deploy nên biết chắc thời điểm, không phải suy đoán từ log.'
 }
 
 // =============================================================================
-//  2 · Một lần chẩn đoán
+//  4 · Phân tích lỗi
 // =============================================================================
 
 Table diagnosis_runs {
   id uuid [pk]
   incident_id uuid [not null, ref: > incidents.id]
   status run_status [not null, default: 'queued']
-  window_start timestamptz [not null, note: 'khung thời gian quan sát']
+  window_start timestamptz [not null]
   window_end timestamptz [not null]
   started_at timestamptz
   finished_at timestamptz
-  failure_reason text
 
   indexes {
     (incident_id)
-    (status)
   }
 
-  Note: 'Một sự cố có thể chẩn đoán lại nhiều lần — mỗi lần là một run riêng, không ghi đè lần trước.'
+  Note: 'Một sự cố có thể chẩn đoán lại nhiều lần — mỗi lần là một run riêng, không ghi đè kết quả cũ.'
 }
-
-// =============================================================================
-//  3 · Dữ liệu thu thập được
-// =============================================================================
 
 Table context_snapshots {
   id uuid [pk]
@@ -145,43 +376,8 @@ Table context_snapshots {
     (run_id, source_kind) [unique]
   }
 
-  Note: 'Ba trạng thái thu thập, không phải hai. "Không có dữ liệu" khác với "dịch vụ chưa bật nguồn này" — gộp cả hai thành NULL sẽ khiến bước chẩn đoán tự tin nhầm trên dữ liệu khuyết.'
+  Note: 'Ba trạng thái thu thập, không phải hai. "Không có dữ liệu" khác hẳn "app chưa bật nguồn này" — gộp cả hai thành NULL sẽ khiến chẩn đoán tự tin nhầm trên dữ liệu khuyết.'
 }
-
-Table deploy_events {
-  id uuid [pk]
-  run_id uuid [not null, ref: > diagnosis_runs.id]
-  service_id uuid [not null, ref: > services.id]
-  version_ref text [not null]
-  commit_sha text
-  is_rollback boolean [not null, default: false]
-  deployed_at timestamptz [not null]
-
-  indexes {
-    (run_id, deployed_at)
-  }
-
-  Note: 'Lịch sử triển khai trong khung thời gian sự cố. Đây là nguồn để đối chiếu "sự cố có trùng thời điểm với lần deploy nào không".'
-}
-
-Table masking_events {
-  id uuid [pk]
-  run_id uuid [not null, ref: > diagnosis_runs.id]
-  detector text [not null]
-  category masking_category [not null]
-  occurrences integer [not null]
-  occurred_at timestamptz [not null, default: `now()`]
-
-  indexes {
-    (run_id)
-  }
-
-  Note: 'Cố tình KHÔNG có cột nào chứa giá trị gốc — kể cả dạng băm hay rút gọn. Chỉ ghi số lượng và loại đã che.'
-}
-
-// =============================================================================
-//  4 · Suy luận
-// =============================================================================
 
 Table similar_incidents {
   id uuid [pk]
@@ -194,14 +390,15 @@ Table similar_incidents {
     (run_id, rank) [unique]
   }
 
-  Note: 'Sự cố cũ có triệu chứng tương đồng, sắp theo similarity giảm dần. Kho rỗng thì đơn giản là không có dòng nào.'
+  Note: 'Đối chiếu với kho sự cố cũ. Kho rỗng thì đơn giản là không có dòng nào.'
 }
 
 Table hypotheses {
   id uuid [pk]
   run_id uuid [not null, ref: > diagnosis_runs.id]
   rank integer [not null]
-  statement text [not null, note: 'giả thuyết nguyên nhân gốc']
+  statement text [not null]
+  cause_kind cause_kind [not null, note: 'quyết định luôn hướng khắc phục: config/resource -> hành động vận hành, code -> sinh patch']
   confidence numeric [not null, note: '0..1']
   confidence_basis text [not null, note: 'vì sao ra con số đó']
   created_at timestamptz [not null, default: `now()`]
@@ -210,7 +407,7 @@ Table hypotheses {
     (run_id, rank) [unique]
   }
 
-  Note: 'rank là duy nhất theo run để thứ hạng không nhập nhằng khi chấm độ chính xác top-1 / top-3.'
+  Note: 'rank duy nhất theo run để thứ hạng không nhập nhằng khi chấm độ chính xác top-1 / top-3 (xem harness_evaluations).'
 }
 
 Table hypothesis_evidence {
@@ -223,7 +420,7 @@ Table hypothesis_evidence {
     (hypothesis_id)
   }
 
-  Note: 'Bằng chứng là BẢN GHI CÓ KHOÁ NGOẠI chứ không phải một cột văn bản trong hypotheses. Nhờ vậy mới ép được luật "giả thuyết nào cũng phải có ít nhất một bằng chứng cụ thể".'
+  Note: 'Bằng chứng là BẢN GHI CÓ KHOÁ NGOẠI chứ không phải cột văn bản trong hypotheses. Nhờ vậy mới ép được luật "giả thuyết nào cũng phải có ít nhất một bằng chứng cụ thể".'
 }
 
 Table reasoning_steps {
@@ -237,7 +434,7 @@ Table reasoning_steps {
     (hypothesis_id, step_no) [unique]
   }
 
-  Note: 'Chuỗi suy luận để người đọc kiểm chứng lại — là dữ liệu hiển thị được, không phải nhật ký gỡ lỗi.'
+  Note: 'Chuỗi suy luận để người duyệt đọc lại và kiểm chứng — là dữ liệu hiển thị được, không phải nhật ký gỡ lỗi.'
 }
 
 Table diagnosis_results {
@@ -249,32 +446,225 @@ Table diagnosis_results {
   min_confidence_applied numeric [note: 'ngưỡng đang áp dụng lúc chạy']
   created_at timestamptz [not null, default: `now()`]
 
-  Note: 'outcome là enum riêng chứ không suy ra từ confidence < ngưỡng: ngưỡng có thể đổi về sau, còn kết luận đã đưa ra thì không đổi theo.'
+  Note: 'outcome là enum riêng chứ không suy ra từ confidence < ngưỡng: ngưỡng đổi được về sau, còn kết luận đã đưa ra thì không đổi theo. insufficient_confidence là điểm dừng — không đi tiếp sang sinh patch.'
+}
+
+// =============================================================================
+//  5 · Tự sửa lỗi   (hành động vận hành)
+// =============================================================================
+
+Table remediation_plans {
+  id uuid [pk]
+  incident_id uuid [not null, ref: > incidents.id]
+  hypothesis_id uuid [not null, ref: > hypotheses.id]
+  action_kind action_kind [not null]
+  summary text [not null]
+  target_ref text [note: 'deployment cần quay lui, khoá cấu hình cần sửa, số bản sao cần scale ...']
+  risk_note text
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (incident_id)
+  }
+
+  Note: 'Kế hoạch khắc phục luôn gắn với đúng một giả thuyết — không có hành động nào không giải thích được vì sao lại làm.'
+}
+
+Table approvals {
+  id uuid [pk]
+  plan_id uuid [not null, ref: > remediation_plans.id]
+  decision approval_decision [not null, default: 'pending']
+  approver_ref text
+  reason text [note: 'bắt buộc khi từ chối']
+  requested_at timestamptz [not null, default: `now()`]
+  decided_at timestamptz
+  expires_at timestamptz [not null]
+  used_at timestamptz [note: 'đánh dấu đã tiêu — không dùng lại được']
+
+  indexes {
+    (plan_id)
+    (decision)
+  }
+
+  Note: 'Chứng thực DÙNG MỘT LẦN. Có expires_at nên duyệt xong để lâu là hết hiệu lực; có used_at nên không tái sử dụng. Không có auto-approve, kể cả trường hợp khẩn cấp.'
+}
+
+Table remediation_executions {
+  id uuid [pk]
+  plan_id uuid [not null, ref: > remediation_plans.id]
+  approval_id uuid [not null, unique, ref: - approvals.id]
+  status execution_status [not null, default: 'pending']
+  resulting_deployment_id uuid [ref: > deployments.id, note: 'quay lui hoặc merge patch đều sinh ra một deployment mới']
+  result_note text
+  started_at timestamptz
+  finished_at timestamptz
+
+  Note: 'approval_id là UNIQUE — một chứng thực chỉ kích hoạt được đúng một lần thực thi. Đây là chỗ khép vòng lặp: kết quả khắc phục lại là một deployment, quay về đầu chuỗi.'
+}
+
+// =============================================================================
+//  6 · Tự sửa code   (khi hành động vận hành không đủ)
+// =============================================================================
+
+Table patches {
+  id uuid [pk]
+  plan_id uuid [not null, unique, ref: - remediation_plans.id, note: 'chỉ plan có action_kind = code_fix mới có patch']
+  repository_id uuid [not null, ref: > repositories.id]
+  base_commit_sha text [not null]
+  summary text [not null]
+  diff_ref text [not null, note: 'nội dung khác biệt, không nhúng vào CSDL']
+  changed_file_count integer
+  status patch_status [not null, default: 'draft']
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'Patch chỉ là ĐỀ XUẤT. Nó không tự vào production — phải qua sandbox rồi qua pull request rồi qua approval.'
+}
+
+Table sandbox_runs {
+  id uuid [pk]
+  patch_id uuid [not null, ref: > patches.id]
+  status sandbox_status [not null, default: 'queued']
+  image_ref text [note: 'môi trường cô lập dùng để chạy thử']
+  log_ref text
+  started_at timestamptz
+  finished_at timestamptz
+
+  indexes {
+    (patch_id)
+  }
+
+  Note: 'Kiểm chứng patch trong môi trường cô lập, không chạm vào production.'
+}
+
+Table test_results {
+  id uuid [pk]
+  sandbox_run_id uuid [not null, ref: > sandbox_runs.id]
+  test_name text [not null]
+  status_before test_status [not null, note: 'trạng thái khi CHƯA áp patch']
+  status_after test_status [not null, note: 'trạng thái khi ĐÃ áp patch']
+  duration_ms integer
+
+  indexes {
+    (sandbox_run_id)
+  }
+
+  Note: 'Bằng chứng fail-to-pass: một patch chỉ được coi là đã chứng minh nếu có ít nhất một test đi từ fail sang pass, và không test nào đi từ pass sang fail.'
+}
+
+Table pull_requests {
+  id uuid [pk]
+  patch_id uuid [not null, unique, ref: - patches.id]
+  repository_id uuid [not null, ref: > repositories.id]
+  provider_number integer [not null]
+  url text [not null]
+  state pr_state [not null, default: 'open']
+  opened_at timestamptz [not null, default: `now()`]
+  merged_at timestamptz
+  merged_by_execution_id uuid [ref: > remediation_executions.id, note: 'merge cũng là một lần thực thi có chứng thực']
+
+  indexes {
+    (repository_id, provider_number) [unique]
+  }
+
+  Note: 'Hệ thống KHÔNG BAO GIỜ tự merge. merged_by_execution_id bắt buộc trỏ về một execution, mà execution thì bắt buộc có approval — nên không có đường nào merge mà không qua người duyệt.'
+}
+
+// =============================================================================
+//  7 · Harness   (tạo lỗi đã biết nguyên nhân, để chấm điểm phần phân tích)
+// =============================================================================
+
+Table harness_scenarios {
+  id uuid [pk]
+  name text [not null, unique]
+  fault_kind fault_kind [not null]
+  description text [not null]
+  injection_ref text [not null, note: 'lệnh/cấu hình dùng để tạo lỗi']
+  expected_cause_kind cause_kind [not null]
+  expected_root_cause text [not null, note: 'ĐÁP ÁN — biết chắc vì chính mình tạo ra']
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'Harness chỉ tạo lỗi để TEST hệ thống. Nó không bao giờ chạm vào mã nguồn thật của user.'
+}
+
+Table harness_runs {
+  id uuid [pk]
+  scenario_id uuid [not null, ref: > harness_scenarios.id]
+  environment_id uuid [not null, ref: > environments.id]
+  incident_id uuid [ref: > incidents.id, note: 'sự cố mà lần tiêm lỗi này sinh ra']
+  injected_at timestamptz [not null]
+  cleared_at timestamptz
+
+  indexes {
+    (scenario_id)
+  }
+
+  Note: 'Đáp án KHÔNG được đưa cho phần phân tích lỗi — nó chỉ thấy log/metric/trace như sự cố thật.'
+}
+
+Table harness_evaluations {
+  id uuid [pk]
+  harness_run_id uuid [not null, ref: > harness_runs.id]
+  diagnosis_run_id uuid [not null, ref: > diagnosis_runs.id]
+  matched_rank integer [note: 'giả thuyết đúng nằm ở hạng mấy; NULL = không đoán ra']
+  is_top_1 boolean [not null, default: false]
+  is_top_3 boolean [not null, default: false]
+  remediation_correct boolean [note: 'hành động khắc phục có đúng hướng không']
+  evaluated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (harness_run_id, diagnosis_run_id) [unique]
+  }
+
+  Note: 'So đáp án của scenario với hypotheses đã sinh ra. matched_rank là chỗ tính top-1 / top-3 — cũng là thước đo để quyết định khi nào đủ tin cậy để mở rộng quyền cho AI.'
 }
 
 // =============================================================================
 //  Nhóm hiển thị
 // =============================================================================
 
-TableGroup "1 · Dịch vụ & sự cố" {
-  services
+TableGroup "1 · Ứng dụng & build" {
+  apps
+  repositories
+  builds
+}
+
+TableGroup "2 · Triển khai & runtime" {
+  environments
+  deployments
+  deployment_stages
+  instances
+}
+
+TableGroup "3 · Quan sát & sự cố" {
+  alerts
   incidents
 }
 
-TableGroup "2 · Một lần chẩn đoán" {
+TableGroup "4 · Phân tích lỗi" {
   diagnosis_runs
-}
-
-TableGroup "3 · Dữ liệu thu thập" {
   context_snapshots
-  deploy_events
-  masking_events
-}
-
-TableGroup "4 · Suy luận" {
   similar_incidents
   hypotheses
   hypothesis_evidence
   reasoning_steps
   diagnosis_results
+}
+
+TableGroup "5 · Tự sửa lỗi" {
+  remediation_plans
+  approvals
+  remediation_executions
+}
+
+TableGroup "6 · Tự sửa code" {
+  patches
+  sandbox_runs
+  test_results
+  pull_requests
+}
+
+TableGroup "7 · Harness (chấm điểm)" {
+  harness_scenarios
+  harness_runs
+  harness_evaluations
 }
